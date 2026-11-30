@@ -10,11 +10,11 @@ Configure the Nomad provider in the caller. It uses the provider's `NOMAD_TOKEN`
 
 Choose `bootstrap_repo` for a Git application catalog or `applications_hcl` for inline application specs. Pin a Git catalog with `bootstrap_revision` when the deployment needs a fixed revision.
 
-Set `namespace`, `datacenters`, and `node_pool` to place the job. Set `nomad_region` to select the job region and the runtime API region. The controller stores variables in its job namespace by default. Set `nomad_event_namespace` when the runtime credential can read Nomad events in only one namespace.
+Set `namespace`, `datacenters`, and `node_pool` to place the job. Set `nomad_region` to select the job region and the runtime API region. The controller stores variables in its job namespace by default. Use `nomad_event_namespaces = ["apps", "services"]` to watch explicit namespaces with independent streams. You can also use `nomad_event_namespace` for a single namespace. Omit both to watch all namespaces.
 
 ## Runtime credentials
 
-Set `nomad_workload_identity = true` to use the task's default Nomad Workload Identity. Attach a Nomad ACL policy to the `tug` task of the `controller` group. Scope it to the status and audit variable paths, the event namespace, and the application resources Tug manages.
+Set `nomad_workload_identity = true` to use the task's default Nomad Workload Identity. Attach a Nomad ACL policy to the `tug` task of the `controller` group. Scope it to the status and audit variable paths, the event namespaces, and the application resources Tug manages.
 
 With the default credential mode, Tug gets a Nomad token from the Vault Nomad secrets engine path set in `nomad_token_secret_path`. Scope the Vault role to that path and the Nomad policy to the controller's resources. Set `vault_role` for an explicit Vault JWT role. Set `vault_policies = []` to use the Nomad client's default Vault role.
 

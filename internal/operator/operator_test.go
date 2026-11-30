@@ -286,3 +286,118 @@ func TestControllerBuilderAndManagerLifecycle(t *testing.T) {
 		t.Fatal("timed out waiting for manager shutdown")
 	}
 }
+
+type eventStreamFunc func(context.Context, map[api.Topic][]string, uint64, *api.QueryOptions) (<-chan *api.Events, error)
+
+func (f eventStreamFunc) Stream(ctx context.Context, topics map[api.Topic][]string, index uint64, opts *api.QueryOptions) (<-chan *api.Events, error) {
+	return f(ctx, topics, index, opts)
+}
+
+func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	allowApps := make(chan struct{})
+	appsDenied := make(chan struct{}, 1)
+	type attempt struct {
+		namespace string
+		cursor    uint64
+	}
+	reconnected := make(chan attempt, 2)
+	provider := eventStreamFunc(func(ctx context.Context, _ map[api.Topic][]string, cursor uint64, opts *api.QueryOptions) (<-chan *api.Events, error) {
+		var index uint64
+		switch opts.Namespace {
+		case "apps":
+			select {
+			case <-allowApps:
+				index = 41
+			default:
+				select {
+				case appsDenied <- struct{}{}:
+				default:
+				}
+				return nil, errors.New("apps event stream unavailable")
+			}
+		case "services":
+			index = 99
+		default:
+			t.Errorf("unexpected namespace requested: %q", opts.Namespace)
+			return nil, errors.New("unexpected namespace")
+		}
+		events := make(chan *api.Events, 1)
+		if cursor == 0 {
+			events <- &api.Events{Index: index, Events: []api.Event{{Topic: api.TopicJob, Key: "web"}}}
+			close(events)
+		} else {
+			select {
+			case reconnected <- attempt{opts.Namespace, cursor}:
+			case <-ctx.Done():
+			}
+		}
+		return events, nil
+	})
+
+	queue := operator.NewWorkQueue(nil)
+	defer queue.ShutDown()
+	done := make(chan error, 2)
+	keys := make(chan operator.Key, 2)
+	go func() {
+		for range 2 {
+			key, shutdown := queue.Get()
+			if shutdown {
+				return
+			}
+			queue.Done(key)
+			keys <- key
+		}
+	}()
+	nextKey := func(want string) {
+		t.Helper()
+		select {
+		case key := <-keys:
+			if key.Namespace != want || key.Name != "web" {
+				t.Fatalf("got key %v, want Job/%s/web", key, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", want)
+		}
+	}
+	for _, namespace := range []string{"apps", "services"} {
+		source := operator.NewNomadEventSource(nil, nil, nil)
+		source.Provider = provider
+		source.Namespace = namespace
+		source.BaseBackoff = time.Millisecond
+		go func() { done <- source.Start(ctx, queue) }()
+	}
+
+	select {
+	case <-appsDenied:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the apps stream failure")
+	}
+	nextKey("services")
+	close(allowApps)
+	nextKey("apps")
+	cursors := make(map[string]uint64)
+	for range 2 {
+		select {
+		case resumed := <-reconnected:
+			cursors[resumed.namespace] = resumed.cursor
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for independent reconnects")
+		}
+	}
+	if cursors["apps"] != 41 || cursors["services"] != 99 {
+		t.Fatalf("unexpected reconnect cursors: %v", cursors)
+	}
+	cancel()
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("stream did not stop after cancellation")
+		}
+	}
+}

@@ -105,8 +105,8 @@ func (s *PeriodicSource) Start(ctx context.Context, queue WorkQueue) error {
 	}
 }
 
-// EventMapper maps a Nomad api.Event to zero or more reconciliation Keys.
-type EventMapper func(ev api.Event) []Key
+// EventMapper maps an event and its stream namespace to reconciliation keys.
+type EventMapper func(ev api.Event, streamNamespace string) []Key
 
 // EventStreamProvider abstracts Nomad's EventStream.Stream method for testability.
 type EventStreamProvider interface {
@@ -260,7 +260,7 @@ func (s *NomadEventSource) Start(ctx context.Context, queue WorkQueue) error {
 						}
 						s.mu.Unlock()
 					}
-					for _, key := range mapper(ev) {
+					for _, key := range mapper(ev, ns) {
 						if key.Name != "" {
 							queue.Add(key)
 						}
@@ -283,45 +283,48 @@ func (s *NomadEventSource) Start(ctx context.Context, queue WorkQueue) error {
 	}
 }
 
-// DefaultNomadEventMapper extracts standard Job, Allocation, Deployment,
-// Evaluation, and Node keys from a Nomad event.
-func DefaultNomadEventMapper(ev api.Event) []Key {
+// DefaultNomadEventMapper uses the stream namespace when a payload omits it.
+func DefaultNomadEventMapper(ev api.Event, streamNamespace string) []Key {
+	scoped := streamNamespace != "" && streamNamespace != "*"
+	jobKey := func(namespace, name string) []Key {
+		if namespace == "" {
+			namespace = DefaultNamespace
+			if scoped {
+				namespace = streamNamespace
+			}
+		}
+		if scoped && namespace != streamNamespace {
+			return nil
+		}
+		return []Key{{Kind: string(api.TopicJob), Namespace: namespace, Name: name}}
+	}
 	switch ev.Topic {
 	case api.TopicJob:
 		job, err := ev.Job()
 		if err == nil && job != nil && job.ID != nil {
-			ns := DefaultNamespace
-			if job.Namespace != nil && *job.Namespace != "" {
-				ns = *job.Namespace
+			namespace := ""
+			if job.Namespace != nil {
+				namespace = *job.Namespace
 			}
-			return []Key{{Kind: string(api.TopicJob), Namespace: ns, Name: *job.ID}}
+			return jobKey(namespace, *job.ID)
+		}
+		if ev.Key != "" {
+			return jobKey("", ev.Key)
 		}
 	case api.TopicAllocation:
 		alloc, err := ev.Allocation()
 		if err == nil && alloc != nil && alloc.JobID != "" {
-			ns := alloc.Namespace
-			if ns == "" {
-				ns = DefaultNamespace
-			}
-			return []Key{{Kind: string(api.TopicJob), Namespace: ns, Name: alloc.JobID}}
+			return jobKey(alloc.Namespace, alloc.JobID)
 		}
 	case api.TopicDeployment:
 		deploy, err := ev.Deployment()
 		if err == nil && deploy != nil && deploy.JobID != "" {
-			ns := deploy.Namespace
-			if ns == "" {
-				ns = DefaultNamespace
-			}
-			return []Key{{Kind: string(api.TopicJob), Namespace: ns, Name: deploy.JobID}}
+			return jobKey(deploy.Namespace, deploy.JobID)
 		}
 	case api.TopicEvaluation:
 		eval, err := ev.Evaluation()
 		if err == nil && eval != nil && eval.JobID != "" {
-			ns := eval.Namespace
-			if ns == "" {
-				ns = DefaultNamespace
-			}
-			return []Key{{Kind: string(api.TopicJob), Namespace: ns, Name: eval.JobID}}
+			return jobKey(eval.Namespace, eval.JobID)
 		}
 	case api.TopicNode:
 		node, err := ev.Node()

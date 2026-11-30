@@ -81,7 +81,11 @@ job ${jsonencode(job_id)} {
         TUG_STATE_BACKEND         = "nomad-var"
         TUG_NOMAD_VAR_PREFIX      = "tug/status"
         TUG_NOMAD_VAR_NAMESPACE   = ${jsonencode(nomad_var_namespace)}
+%{ if length(nomad_event_namespaces) > 0 ~}
+        TUG_NOMAD_EVENT_NAMESPACES = ${jsonencode(join(",", nomad_event_namespaces))}
+%{ else ~}
         TUG_NOMAD_EVENT_NAMESPACE = ${jsonencode(nomad_event_namespace)}
+%{ endif ~}
         TUG_LISTEN_ADDR          = ${jsonencode(http_listen_address)}
 %{ if bootstrap_repo != "" ~}
         TUG_BOOTSTRAP_REPO       = ${jsonencode(bootstrap_repo)}

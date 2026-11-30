@@ -403,14 +403,14 @@ job "worker" {
 	nomadSim.mu.Unlock()
 
 	// Verify NomadEventMapper maps the job event back to `Application/default/payments-app`
-	mappedKeys := rec.NomadEventMapper()(api.Event{
-		Topic: api.TopicJob,
-		Payload: map[string]interface{}{
-			"Job": driftedJobCopy,
-		},
-	})
-	if len(mappedKeys) != 1 || mappedKeys[0].Name != "payments-app" {
+	event := api.Event{Topic: api.TopicJob, Payload: map[string]any{"Job": driftedJobCopy}}
+	mapper := rec.NomadEventMapper()
+	mappedKeys := mapper(event, "payments")
+	if len(mappedKeys) != 1 || mappedKeys[0].Name != "payments-app" || mappedKeys[0].Namespace != "default" {
 		t.Fatalf("expected NomadEventMapper to map drifted job to payments-app, got %+v", mappedKeys)
+	}
+	if keys := mapper(event, "other"); len(keys) != 0 {
+		t.Fatalf("event in a different stream namespace queued %+v", keys)
 	}
 
 	// Reconcile heals the manual drift back to Git count = 1

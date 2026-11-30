@@ -13,6 +13,10 @@ terraform {
   }
 }
 
+locals {
+  nomad_event_namespaces = [for namespace in var.nomad_event_namespaces : try(trimspace(namespace), "")]
+}
+
 resource "nomad_job" "tug" {
   jobspec = templatefile("${path.module}/job.nomad.hcl.tftpl", {
     job_id                  = var.job_id
@@ -29,7 +33,8 @@ resource "nomad_job" "tug" {
     nomad_region            = var.nomad_region
     nomad_var_namespace     = coalesce(var.nomad_var_namespace, var.namespace)
     nomad_workload_identity = var.nomad_workload_identity
-    nomad_event_namespace   = var.nomad_event_namespace
+    nomad_event_namespace   = coalesce(trimspace(var.nomad_event_namespace), "*")
+    nomad_event_namespaces  = local.nomad_event_namespaces
     vault_policies          = var.vault_policies
     vault_role              = var.vault_role
     nomad_token_path        = var.nomad_token_secret_path
@@ -51,6 +56,16 @@ resource "nomad_job" "tug" {
     precondition {
       condition     = (var.bootstrap_repo != "") != (var.applications_hcl != "")
       error_message = "Set exactly one of bootstrap_repo and applications_hcl."
+    }
+
+    precondition {
+      condition     = trimspace(var.nomad_event_namespace) == "" || length(local.nomad_event_namespaces) == 0
+      error_message = "Set only one of nomad_event_namespace and nomad_event_namespaces."
+    }
+
+    precondition {
+      condition     = !contains(local.nomad_event_namespaces, "*") || length(toset(local.nomad_event_namespaces)) == 1
+      error_message = "The Nomad event namespace wildcard must be used alone."
     }
   }
 }

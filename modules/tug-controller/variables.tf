@@ -58,8 +58,25 @@ variable "nomad_var_namespace" {
 }
 variable "nomad_event_namespace" {
   type        = string
-  default     = "*"
-  description = "Namespace for the Nomad event stream."
+  default     = ""
+  nullable    = false
+  description = "Single namespace for the Nomad event stream. Set this or nomad_event_namespaces. The default stream watches all namespaces."
+
+  validation {
+    condition     = !strcontains(var.nomad_event_namespace, ",")
+    error_message = "Use nomad_event_namespaces to watch multiple namespaces."
+  }
+}
+variable "nomad_event_namespaces" {
+  type        = list(string)
+  default     = []
+  nullable    = false
+  description = "Namespaces for independent Nomad event streams. Set this or nomad_event_namespace."
+
+  validation {
+    condition     = alltrue([for namespace in var.nomad_event_namespaces : try(trimspace(namespace) != "" && !strcontains(namespace, ","), false)])
+    error_message = "Each Nomad event namespace must be a nonempty name without commas."
+  }
 }
 variable "nomad_workload_identity" {
   type        = bool

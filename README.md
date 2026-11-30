@@ -50,7 +50,7 @@ Tug applies lower waves first and waits for their jobs to become healthy before 
 ## Controller configuration
 
 - Store status in Nomad Variables (`--state-backend nomad-var`), Consul KV (`--state-backend consul`), or memory (`--state-backend memory`, the default).
-- Tug polls Git and watches Nomad events. Set `--nomad-event-namespace` when the runtime credential can read events in only one namespace. To trigger reconciliation on a push, send webhooks to `POST /api/v1/webhooks/git`. Set `TUG_WEBHOOK_SECRET` to verify GitHub, Forgejo, Gitea, and GitLab requests. Tug only enables the webhook under a project policy when this secret is set.
+- Tug polls Git and watches Nomad events. Set `--nomad-event-namespaces=apps,services` or `TUG_NOMAD_EVENT_NAMESPACES` to watch explicit namespaces. Each stream reconnects independently. For one namespace, `--nomad-event-namespace` and `TUG_NOMAD_EVENT_NAMESPACE` also work. By default Tug watches all namespaces. To trigger reconciliation on a push, send webhooks to `POST /api/v1/webhooks/git`. Set `TUG_WEBHOOK_SECRET` to verify GitHub, Forgejo, Gitea, and GitLab requests. Tug only enables the webhook under a project policy when this secret is set.
 
 ## Web dashboard
 
