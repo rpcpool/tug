@@ -11,17 +11,65 @@ variable "datacenters" {
   type        = list(string)
   description = "Nomad datacenters for the controller."
 }
+variable "namespace" {
+  type        = string
+  default     = "default"
+  description = "Nomad namespace for the controller job."
+}
+variable "node_pool" {
+  type        = string
+  default     = null
+  description = "Nomad node pool for the controller. Uses the cluster default when unset."
+}
 variable "bootstrap_repo" {
   type        = string
-  description = "Git repository containing Tug app specs."
+  default     = ""
+  nullable    = false
+  description = "Git repository containing Tug application specs. Set this or applications_hcl."
+}
+variable "applications_hcl" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Inline Tug application specs. Set this or bootstrap_repo."
 }
 variable "bootstrap_path" {
   type    = string
   default = "."
 }
+variable "bootstrap_revision" {
+  type        = string
+  default     = "HEAD"
+  description = "Git revision containing Tug app specs. A full commit ID pins the bootstrap catalog."
+}
 variable "nomad_address" {
   type        = string
   description = "Nomad API address reachable from Tug."
+}
+variable "nomad_region" {
+  type        = string
+  default     = null
+  description = "Nomad region for the controller job and runtime client. Uses the provider and API defaults when unset."
+}
+variable "nomad_var_namespace" {
+  type        = string
+  default     = null
+  description = "Namespace for Tug status and audit variables. Defaults to the controller job namespace."
+}
+variable "nomad_event_namespace" {
+  type        = string
+  default     = "*"
+  description = "Namespace for the Nomad event stream."
+}
+variable "nomad_workload_identity" {
+  type        = bool
+  default     = false
+  description = "Use the task's default Nomad Workload Identity as the runtime API credential."
+}
+variable "vault_role" {
+  type        = string
+  default     = null
+  description = "Vault JWT authentication role for the task. When set, the job uses this role in place of legacy Vault policies."
 }
 variable "vault_policies" {
   type    = list(string)
@@ -37,8 +85,14 @@ variable "oidc_issuer_url" {
   default = ""
 }
 variable "oidc_client_id" {
-  type    = string
-  default = ""
+  type        = string
+  default     = ""
+  description = "OIDC client ID. Defaults to the client_id in the Vault OIDC secret."
+}
+variable "oidc_allowed_groups" {
+  type        = list(string)
+  default     = []
+  description = "OIDC groups permitted to sign in. Project policies still determine access."
 }
 variable "oidc_secret_path" {
   type    = string
@@ -51,6 +105,26 @@ variable "oidc_base_url" {
 variable "projects_hcl" {
   type    = string
   default = ""
+}
+variable "http_expose" {
+  type        = bool
+  default     = true
+  description = "Map the HTTP port to the host and register the service."
+}
+variable "http_listen_address" {
+  type        = string
+  default     = null
+  description = "Address for the HTTP listener, including port. Defaults to all interfaces on http_port."
+}
+variable "extra_network_hcl" {
+  type        = string
+  default     = ""
+  description = "Additional trusted HCL inside the controller group's network block."
+}
+variable "extra_tasks_hcl" {
+  type        = string
+  default     = ""
+  description = "Additional trusted task blocks in the controller group."
 }
 variable "http_port" {
   type    = number

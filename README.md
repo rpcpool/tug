@@ -50,7 +50,7 @@ Tug applies lower waves first and waits for their jobs to become healthy before 
 ## Controller configuration
 
 - Store status in Nomad Variables (`--state-backend nomad-var`), Consul KV (`--state-backend consul`), or memory (`--state-backend memory`, the default).
-- Tug polls Git and watches Nomad events. To trigger reconciliation on a push, send webhooks to `POST /api/v1/webhooks/git`. Set `TUG_WEBHOOK_SECRET` to verify GitHub, Forgejo, Gitea, and GitLab requests. Tug only enables the webhook under a project policy when this secret is set.
+- Tug polls Git and watches Nomad events. Set `--nomad-event-namespace` when the runtime credential can read events in only one namespace. To trigger reconciliation on a push, send webhooks to `POST /api/v1/webhooks/git`. Set `TUG_WEBHOOK_SECRET` to verify GitHub, Forgejo, Gitea, and GitLab requests. Tug only enables the webhook under a project policy when this secret is set.
 
 ## Web dashboard
 
@@ -124,7 +124,7 @@ The [Nomad deployment module](modules/tug-controller) registers Tug as a service
 
 Use a tagged source checkout with `source = "git::https://github.com/rpcpool/tug.git//modules/tug-controller?ref=v0.1.0"`, or download the versioned `tug-controller_0.1.0.tar.gz` asset from the GitHub release.
 
-The controller retrieves its Nomad and OIDC credentials from Vault at runtime. Use separate deployment and runtime Nomad ACL tokens.
+The controller reads OIDC credentials from Vault at runtime. It can use a Nomad Workload Identity or a separate Nomad runtime token from Vault.
 
 Preview release archives with `goreleaser release --snapshot --clean`. Set `TUG_BUILD_IMAGE=true` to also load a snapshot image into a local Docker daemon. Set `TUG_KO_PLATFORM=linux/arm64` for an arm64 image.
 

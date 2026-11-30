@@ -170,6 +170,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	nomadVarNS := fs.String("nomad-var-namespace", envOr("TUG_NOMAD_VAR_NAMESPACE", "default"), "Nomad namespace for nomad-var status pointers")
 	nomadVarPrefix := fs.String("nomad-var-prefix", envOr("TUG_NOMAD_VAR_PREFIX", "tug/status"), "Nomad variable path prefix for status pointers")
 	nomadAuditPrefix := fs.String("nomad-audit-prefix", envOr("TUG_NOMAD_AUDIT_PREFIX", "tug/audit"), "Nomad variable path prefix for append-only audit events")
+	nomadEventNamespace := fs.String("nomad-event-namespace", envOr("TUG_NOMAD_EVENT_NAMESPACE", "*"), "Namespace to watch for Nomad events")
 	workers := fs.Int("workers", 2, "Number of concurrent reconciliation workers")
 	resyncInterval := fs.Duration("resync-interval", 1*time.Minute, "Periodic full resync interval")
 	listenAddr := fs.String("listen-addr", envOr("TUG_LISTEN_ADDR", ":8080"), "HTTP listen address for /healthz, /readyz, /api/v1/applications, and /api/v1/webhooks/git")
@@ -276,6 +277,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 
 	// 3. NomadEventSource watching live Nomad events for self-healing & health updates
 	nomadEventSrc := operator.NewNomadEventSource(mgr.Client(), nil, appRec.NomadEventMapper())
+	nomadEventSrc.Namespace = *nomadEventNamespace
 	nomadEventSrc.Logger = logger
 
 	// 4. WebhookSource receiving Git push webhooks for immediate reconciliation
