@@ -1,0 +1,76 @@
+name: Integration
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    env:
+      NOMAD_ADDR: http://127.0.0.1:4646
+      TUG_LISTEN_ADDR: 127.0.0.1:8080
+      TUG_STATE_BACKEND: nomad-var
+      TUG_NOMAD_VAR_NAMESPACE: default
+      TUG_NOMAD_VAR_PREFIX: tug/integration/status
+      TUG_INTEGRATION_NOMAD_URL: http://127.0.0.1:4646
+      TUG_INTEGRATION_TUG_URL: http://127.0.0.1:8080
+      TUG_INTEGRATION_FIXTURES: examples/integration/fixtures
+      TUG_INTEGRATION_REPO: /tmp/tug-integration/repo
+      TUG_INTEGRATION_APPS: /tmp/tug-integration/apps
+      TUG_INTEGRATION_CACHE: /tmp/tug-integration/plan-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build Tug and prepare integration fixture
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/tug" ./cmd/tug
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          mkdir -p "$TUG_INTEGRATION_REPO" "$TUG_INTEGRATION_APPS"
+          cp examples/integration/fixtures/* "$TUG_INTEGRATION_APPS/"
+          sed -i "s|/integration/repo|$TUG_INTEGRATION_REPO|g" "$TUG_INTEGRATION_APPS"/*.hcl
+          git -C "$TUG_INTEGRATION_REPO" init -q --initial-branch=main
+          git -C "$TUG_INTEGRATION_REPO" config user.name 'Tug CI'
+          git -C "$TUG_INTEGRATION_REPO" config user.email 'tug-ci@example.invalid'
+          touch "$TUG_INTEGRATION_REPO/.keep"
+          git -C "$TUG_INTEGRATION_REPO" add .keep
+          git -C "$TUG_INTEGRATION_REPO" commit -qm 'Initialize integration repository'
+      - name: Start disposable Nomad dev agent
+        run: |
+          cat > "$RUNNER_TEMP/nomad.hcl" <<'EOF'
+          client {
+            options = {
+              "fingerprint.denylist" = "env_aws,env_gce,env_azure,env_digitalocean"
+            }
+          }
+          EOF
+          docker run -d --name tug-nomad -e NOMAD_SKIP_DOCKER_IMAGE_WARN=1 --network host --privileged --cgroupns=host \
+            -v "$RUNNER_TEMP/nomad.hcl:/tmp/nomad.hcl:ro" \
+            hashicorp/nomad:2.1.1 agent -dev -bind=127.0.0.1 -config=/tmp/nomad.hcl
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$NOMAD_ADDR/v1/status/leader" | grep -q .; then exit 0; fi
+            sleep 2
+          done
+          docker logs tug-nomad
+          exit 1
+      - name: Start Tug
+        run: |
+          TUG_APPS_DIR="$TUG_INTEGRATION_APPS" \
+          TUG_CACHE_DIR=/tmp/tug-integration/git-cache \
+          GOMEMLIMIT=600MiB "$RUNNER_TEMP/tug" controller --resync-interval=2s > "$RUNNER_TEMP/tug.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/tug.pid"
+      - name: Run Nomad integration scenarios
+        run: examples/integration/check.sh
+      - name: Show integration logs on failure
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/tug.log" ]]; then cat "$RUNNER_TEMP/tug.log"; fi
+          if docker inspect tug-nomad >/dev/null 2>&1; then docker logs tug-nomad; fi

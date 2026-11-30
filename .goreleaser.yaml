@@ -1,0 +1,63 @@
+version: 2
+
+project_name: tug
+
+builds:
+  - id: tug
+    main: ./cmd/tug
+    binary: tug
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+
+archives:
+  - formats: [tar.gz]
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - LICENSE
+      - README.md
+
+  - id: tofu-module
+    meta: true
+    formats: [tar.gz, zip]
+    name_template: 'tug-controller_{{ .Version }}'
+    files:
+      - src: modules/tug-controller/**
+      - src: examples/tofu-controller/**
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+    cmd: bash
+    args: ['../scripts/syft.sh', '$artifact', --output, 'spdx-json=$document', --enrich, all]
+    env: [SYFT_FILE_METADATA_CATALOGER_ENABLED=true]
+
+release:
+  disable: '{{ eq (index .Env "TUG_BUILD_IMAGE") "true" }}'
+
+kos:
+  - build: tug
+    disable: '{{ ne (index .Env "TUG_BUILD_IMAGE") "true" }}'
+    # Tug uses Git and OpenSSH at runtime, including for private repositories.
+    base_image: cgr.dev/chainguard/git@sha256:cd09d0ecbd04f8ebf5720feb9f7a74ee77f82cbb0e6e9f39cb39094aba116eae
+    user: '65532:65532'
+    bare: true
+    repositories:
+      - ghcr.io/rpcpool/tug
+    tags:
+      - '{{ .Tag }}'
+    platforms:
+      - '{{ if .IsSnapshot }}{{ or (index .Env "TUG_KO_PLATFORM") "linux/amd64" }}{{ else }}linux/amd64{{ end }}'
+      - '{{ if not .IsSnapshot }}linux/arm64{{ end }}'
+    ldflags: ['-s -w -X main.defaultCommand=controller']
+    labels:
+      org.opencontainers.image.title: Tug
+      org.opencontainers.image.description: GitOps controller for HashiCorp Nomad
+      org.opencontainers.image.source: https://github.com/rpcpool/tug
+      org.opencontainers.image.licenses: AGPL-3.0-only
+      org.opencontainers.image.version: '{{ .Version }}'
+      org.opencontainers.image.revision: '{{ .FullCommit }}'

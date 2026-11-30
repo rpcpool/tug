@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - run: nix flake check --no-build --all-systems --print-build-logs
+      - run: nix build --no-link --print-build-logs
+
+  snapshot:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    env:
+      TUG_BUILD_IMAGE: 'true'
+      TUG_KO_PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - run: go vet ./...
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean
+        env:
+          GOARCH: ${{ matrix.arch }}
+      - name: Verify release archive and container image
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          (cd dist && sha256sum --check checksums.txt)
+          shopt -s nullglob
+          archives=(dist/tug_*_linux_"$ARCH".tar.gz)
+          test "${#archives[@]}" -eq 1
+          archive_dir=$(mktemp -d)
+          tar -xzf "${archives[0]}" -C "$archive_dir"
+          "$archive_dir/tug" help
+
+          image_ids=$(docker image ls --filter 'label=org.opencontainers.image.source=https://github.com/rpcpool/tug' --format '{{.ID}}')
+          mapfile -t images < <(printf '%s' "$image_ids" | sort -u)
+          test "${#images[@]}" -eq 1
+          image=${images[0]}
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$TUG_KO_PLATFORM"
+          user=$(docker image inspect --format '{{.Config.User}}' "$image")
+          case "$user" in
+            ''|0|0:*|root|root:*)
+              echo 'Tug image must run as a non-root user' >&2
+              exit 1
+              ;;
+          esac
+          docker run --rm --pull=never "$image" help
+
+          status=0
+          output=$(docker run --rm --pull=never "$image" 2>&1) || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 1
+          grep -Fx 'error: either --apps-dir or --bootstrap-repo is required' <<< "$output"
+
+          docker run --rm --pull=never --entrypoint /usr/bin/sh "$image" -ec '
+            git --version
+            ssh -V
+            test -s "${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
+            test -w "${TMPDIR:-/tmp}"
+          '

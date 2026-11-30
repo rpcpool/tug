@@ -1,0 +1,279 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='history:"reload",includeIndicatorCSS:false'>
+  <title>{{if .App}}{{.App.Application}} · {{end}}Tug</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script src="/assets/htmx.min.js" defer></script>
+  {{if .Live}}<script src="/assets/live.js" defer></script>{{end}}
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/applications"><span class="brand-mark" aria-hidden="true">T</span>Tug</a>
+    <nav aria-label="Primary" class="sidebar-nav">
+      <a href="/applications"{{if eq .Page "applications"}} aria-current="page"{{end}}>Applications</a>
+      <a href="/applicationsets"{{if eq .Page "applicationsets"}} aria-current="page"{{end}}>ApplicationSets</a>
+      {{if .HasAudit}}<a href="/audit">Audit trail</a>{{end}}
+    </nav>
+    {{if .Identity}}<div class="account"><span title="{{.Identity}}">{{.Identity}}</span><form method="post" action="/auth/logout">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit">Sign out</button>
+    </form></div>{{else if .OIDCEnabled}}<div class="account"><a href="/auth/login">Sign in</a></div>{{end}}
+  </aside>
+<main class="wrap">
+  {{if .App}}
+    <a class="back" href="/applications">← All applications</a>
+    {{template "detail" .}}
+  {{else if .SetName}}
+    <a class="back" href="/applicationsets">← ApplicationSets</a>
+    {{template "set-detail" .}}
+  {{else if eq .Page "applicationsets"}}
+    {{template "sets" .}}
+  {{else}}
+    {{template "dashboard" .}}
+  {{end}}
+</main>
+</div>
+</body>
+</html>{{end}}
+
+{{define "dashboard"}}
+<section id="dashboard" aria-label="Reported application status"
+  hx-get="/applications" hx-include="#application-filters" hx-sync="this:queue last"
+  hx-trigger="{{if .Live}}tug-status from:body{{else}}every 15s{{end}}" hx-swap="outerHTML">
+  <header class="view-heading"><h1>Applications</h1><div class="view-actions">{{if .CanSyncAll}}<form method="post" action="/applications/sync"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button type="submit">Sync all applications</button></form>{{end}}{{template "view-switch" .}}</div></header>
+  <form id="application-filters" class="search" action="/applications" method="get" role="search"
+    hx-get="/applications" hx-trigger="submit, input delay:300ms from:#search, change from:#namespace-filter, change from:#nodepool-filter"
+    hx-target="#dashboard" hx-sync="#dashboard:replace" hx-swap="outerHTML" hx-replace-url="true">
+    {{if ne .View "grid"}}<input type="hidden" name="view" value="{{.View}}">{{end}}
+    <div class="filter">
+      <label for="search">Search applications</label>
+      <div class="search-field">
+        <input type="search" name="q" id="search" placeholder="Name" value="{{.Query}}">
+      </div>
+    </div>
+    <div class="filter">
+      <label for="namespace-filter">Namespace</label>
+      <div class="select-field"><select name="namespace" id="namespace-filter">
+        <option value="">All namespaces</option>
+        {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Namespace}} selected{{end}}>{{.}}</option>{{end}}
+      </select></div>
+    </div>
+    <div class="filter">
+      <label for="nodepool-filter">Node pool</label>
+      <div class="select-field"><select name="node_pool" id="nodepool-filter">
+        <option value="">All node pools</option>
+        {{range .NodePools}}<option value="{{.}}"{{if eq . $.NodePool}} selected{{end}}>{{.}}</option>{{end}}
+      </select></div>
+    </div>
+  </form>
+  <dl class="metrics">
+    <div><dt>Applications</dt><dd>{{.Total}}</dd></div>
+    <div><dt>Synced</dt><dd class="positive">{{.Synced}}</dd></div>
+    <div><dt>Healthy</dt><dd class="positive">{{.Healthy}}</dd></div>
+    <div><dt>Out of sync</dt><dd class="attention">{{.OutOfSync}}</dd></div>
+  </dl>
+  {{if .Apps}}{{template "application-view" .}}
+  {{else}}<div class="empty">{{if or .Query .NodePool .Namespace}}No applications match these filters.{{else}}No application status has been reported yet.{{end}}</div>{{end}}
+</section>
+{{end}}
+
+{{define "view-switch"}}
+<nav class="view-switch" aria-label="Display view">
+  <a href="{{viewURL . "grid"}}"{{if eq .View "grid"}} aria-current="true"{{end}}>Grid</a>
+  <a href="{{viewURL . "list"}}"{{if eq .View "list"}} aria-current="true"{{end}}>List</a>
+  <a href="{{viewURL . "overview"}}"{{if eq .View "overview"}} aria-current="true"{{end}}>Overview</a>
+</nav>
+{{end}}
+
+{{define "application-view"}}
+  {{if eq .View "list"}}{{template "application-list" .}}
+  {{else if eq .View "overview"}}{{template "overview-charts" (overview .Apps)}}
+  {{else}}{{template "application-cards" .}}{{end}}
+{{end}}
+
+{{define "application-cards"}}
+<div class="card-grid">
+  {{range .Apps}}<article class="card">
+    <h2><a href="{{applicationURL .Namespace .Application}}">{{.Application}}</a></h2>
+    {{if .Orphaned}}<span class="badge OutOfSync">Orphaned</span>{{end}}
+    <dl class="card-facts">
+      <div><dt>Sync</dt><dd><span class="badge {{.SyncStatus}}">{{or .SyncStatus "Unknown"}}</span></dd></div>
+      <div><dt>Health</dt><dd><span class="badge {{.HealthStatus}}">{{or .HealthStatus "Unknown"}}</span></dd></div>
+      <div><dt>Namespace</dt><dd>{{or (namespaces .) "—"}}</dd></div>
+      <div><dt>Node pool</dt><dd>{{or (nodepools .) "—"}}</dd></div>
+      <div><dt>Last synced revision</dt><dd><code title="{{.LastSyncedRevision}}">{{revision .LastSyncedRevision}}</code></dd></div>
+      <div><dt>Updated</dt><dd>{{timestamp .UpdatedAt}}</dd></div>
+    </dl>
+    {{if index $.CanSyncApps (printf "%s/%s" .Namespace .Application)}}<form method="post" action="/applications/sync"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="namespace" value="{{.Namespace}}"><input type="hidden" name="name" value="{{.Application}}"><button type="submit">Sync application</button></form>{{end}}
+  </article>{{end}}
+</div>
+{{end}}
+
+{{define "application-list"}}
+<div class="table-panel"><table>
+  <thead><tr><th scope="col">Application</th><th scope="col">Namespace</th><th scope="col">Node pool</th><th scope="col">Sync</th><th scope="col">Health</th><th scope="col">Revision</th><th scope="col">Updated</th><th scope="col">Action</th></tr></thead>
+  <tbody>{{range .Apps}}<tr>
+    <th scope="row"><a href="{{applicationURL .Namespace .Application}}">{{.Application}}</a>{{if .Orphaned}} <span class="badge OutOfSync">Orphaned</span>{{end}}</th>
+    <td>{{or (namespaces .) "—"}}</td><td>{{or (nodepools .) "—"}}</td>
+    <td><span class="badge {{.SyncStatus}}">{{or .SyncStatus "Unknown"}}</span></td>
+    <td><span class="badge {{.HealthStatus}}">{{or .HealthStatus "Unknown"}}</span></td>
+    <td><code title="{{.LastSyncedRevision}}">{{revision .LastSyncedRevision}}</code></td><td>{{timestamp .UpdatedAt}}</td><td>{{if index $.CanSyncApps (printf "%s/%s" .Namespace .Application)}}<form method="post" action="/applications/sync"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="namespace" value="{{.Namespace}}"><input type="hidden" name="name" value="{{.Application}}"><button type="submit">Sync</button></form>{{end}}</td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{end}}
+
+{{define "overview-charts"}}
+<div class="overview-charts">
+  {{range .}}{{$chart := .}}<section class="card chart">
+    <h2>{{.Title}}</h2>
+    <ul class="chart-rows">
+      {{range .Rows}}<li class="chart-row {{.Palette}}">
+        <span>{{.Label}}</span><progress aria-label="{{.Label}}" max="{{or $chart.Total 1}}" value="{{.Count}}"></progress><b>{{.Count}}</b>
+      </li>{{end}}
+    </ul>
+  </section>{{end}}
+</div>
+{{end}}
+
+{{define "sets"}}
+<section aria-label="ApplicationSets" hx-get="{{viewURL . .View}}"
+  hx-trigger="{{if .Live}}tug-status from:body{{else}}every 15s{{end}}" hx-sync="this:queue last" hx-swap="outerHTML">
+  <header class="view-heading"><h1>ApplicationSets</h1>{{template "view-switch" .}}</header>
+  {{if .Sets}}
+  {{if eq .View "list"}}{{template "set-list" .Sets}}
+  {{else if eq .View "overview"}}
+    {{template "overview-charts" (overview (setApps .Sets))}}
+    <h2>Applications by set</h2>
+    {{template "set-list" .Sets}}
+  {{else}}<div class="card-grid">
+    {{range .Sets}}<article class="card">
+      <h2><a href="{{applicationSetURL .Name}}">{{.Name}}</a></h2>
+      <dl class="card-facts">
+        <div><dt>Applications</dt><dd>{{len .Apps}}</dd></div>
+        <div><dt>Synced</dt><dd class="positive">{{.Synced}}</dd></div>
+        <div><dt>Healthy</dt><dd class="positive">{{.Healthy}}</dd></div>
+      </dl>
+    </article>{{end}}
+  </div>{{end}}
+  {{else}}<div class="empty">No ApplicationSet status has been reported yet.</div>{{end}}
+</section>
+{{end}}
+
+{{define "set-list"}}
+<div class="table-panel"><table>
+  <thead><tr><th scope="col">ApplicationSet</th><th scope="col">Applications</th><th scope="col">Synced</th><th scope="col">Healthy</th></tr></thead>
+  <tbody>{{range .}}<tr>
+    <th scope="row"><a href="{{applicationSetURL .Name}}">{{.Name}}</a></th>
+    <td>{{len .Apps}}</td><td>{{.Synced}}</td><td>{{.Healthy}}</td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{end}}
+
+{{define "set-detail"}}
+<section aria-label="Generated applications" hx-get="{{viewURL . .View}}"
+  hx-trigger="{{if .Live}}tug-status from:body{{else}}every 15s{{end}}" hx-sync="this:queue last" hx-swap="outerHTML">
+  <header class="view-heading"><h1>{{.SetName}}</h1>{{template "view-switch" .}}</header>
+  {{if .Apps}}{{template "application-view" .}}{{else}}<div class="empty">This set has no reported applications.</div>{{end}}
+</section>
+{{end}}
+
+{{define "detail"}}{{with .App}}
+<section aria-label="Application status" hx-get="{{applicationURL .Namespace .Application}}" hx-trigger="{{if $.Live}}tug-status from:body{{else}}every 15s{{end}}" hx-sync="this:queue last" hx-swap="outerHTML">
+  <div class="detail-title">
+    <div><p class="namespace">{{.Namespace}}</p><h1>{{.Application}}</h1></div>
+  </div>
+  <dl class="facts">
+    {{if .ApplicationSet}}<div><dt>ApplicationSet</dt><dd><a href="{{applicationSetURL .ApplicationSet}}">{{.ApplicationSet}}</a></dd></div>{{end}}
+    {{if .RegionalDeployment}}<div><dt>Regional deployment</dt><dd>{{.RegionalDeployment}}</dd></div>{{end}}
+    <div><dt>Sync status</dt><dd><span class="badge {{.SyncStatus}}">{{or .SyncStatus "Unknown"}}</span></dd></div>
+    <div><dt>Health</dt><dd><span class="badge {{.HealthStatus}}">{{or .HealthStatus "Unknown"}}</span></dd></div>
+    <div><dt>Target revision</dt><dd><code>{{or .TargetRevision "—"}}</code></dd></div>
+    <div><dt>Last synced revision</dt><dd><code title="{{.LastSyncedRevision}}">{{revision .LastSyncedRevision}}</code></dd></div>
+    <div><dt>Updated</dt><dd>{{timestamp .UpdatedAt}}</dd></div>
+  </dl>
+    {{if .Message}}<p class="message">{{humanMessage .Message}}</p>{{end}}
+  {{with .RevisionOverride}}
+    <section class="revision-override" aria-label="Pinned application revision">
+      <h2>Rollback active</h2>
+      <p>This application is held at <code title="{{.Revision}}">{{revision .Revision}}</code>{{if .Actor}} by {{.Actor}}{{end}}. New changes on its configured branch will wait until tracking is resumed.</p>
+      {{if $.CanRollback}}<form method="post" action="/application/operation" class="operation">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="namespace" value="{{$.App.Namespace}}">
+        <input type="hidden" name="name" value="{{$.App.Application}}">
+        <button name="action" value="track">Resume configured revision</button>
+      </form>{{end}}
+    </section>
+  {{end}}
+  {{with .RolloutControl}}
+    <p class="message">Rollout {{.State}}{{if .Revision}} at <code>{{revision .Revision}}</code>{{end}}{{if .Actor}} · {{.Actor}}{{end}}</p>
+  {{end}}
+  {{if .Orphaned}}
+    {{if or $.CanRetain $.CanDelete}}<form method="post" action="/application/operation">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <input type="hidden" name="namespace" value="{{.Namespace}}">
+      <input type="hidden" name="name" value="{{.Application}}">
+      {{if $.CanRetain}}<button name="action" value="retain">Retain resources</button>{{end}}
+      {{if $.CanDelete}}<button name="action" value="delete">Delete owned resources</button>{{end}}
+    </form>{{end}}
+  {{else if not .Retained}}
+    {{if and $.CanSync (not .PendingSync) (not .RolloutControl)}}<p><a href="/application/plan?namespace={{.Namespace}}&amp;name={{.Application}}">Review sync</a></p>{{end}}
+    {{if $.CanRollout}}<form method="post" action="/application/operation" class="operation">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <input type="hidden" name="namespace" value="{{.Namespace}}">
+      <input type="hidden" name="name" value="{{.Application}}">
+      {{if and .RolloutControl (eq .RolloutControl.State "Cancelled")}}
+      <button name="action" value="resume">Clear cancellation</button>
+      {{else if .RolloutControl}}
+      <button name="action" value="resume">Resume rollout</button>
+      {{else}}
+      <button name="action" value="pause">Pause rollout</button>
+      {{end}}
+      {{if or (not .RolloutControl) (ne .RolloutControl.State "Cancelled")}}
+      {{if or .PendingSync .TargetRevision}}<button name="action" value="cancel">Cancel rollout</button>{{end}}
+      {{end}}
+    </form>{{end}}
+  {{end}}
+  {{with .PendingSync}}
+    <p>Sync {{.Phase}} · <code>{{revision .Revision}}</code> · {{.Actor}}</p>
+    {{if .Waves}}<ul aria-label="Current sync waves">{{range .Waves}}<li>Wave {{.Number}} · {{.Phase}} ({{.Resources}} resources)</li>{{end}}</ul>{{end}}
+  {{end}}
+  {{if .VersionHistory}}
+    <h2>Version history</h2>
+    <div class="table-panel"><table><thead><tr><th>Revision</th><th>Deployed</th><th>Deployed by</th><th>Action</th><th></th></tr></thead><tbody>
+    {{range .VersionHistory}}<tr><td><code title="{{.Revision}}">{{revision .Revision}}</code></td><td>{{timestamp .DeployedAt}}</td><td>{{.Actor}}</td><td>{{.Action}}</td>
+      <td>{{if $.CanRollback}}<a href="/application/plan?namespace={{$.App.Namespace | urlquery}}&amp;name={{$.App.Application | urlquery}}&amp;revision={{.Revision | urlquery}}&amp;action=rollback">Review rollback</a>{{end}}</td></tr>{{end}}
+    </tbody></table></div>
+  {{end}}
+  {{if .SyncHistory}}
+    <h2>Sync history</h2>
+    <div class="table-panel"><table><thead><tr><th>Revision</th><th>Requested by</th><th>Started</th><th>Result</th><th>Waves</th></tr></thead><tbody>
+    {{range .SyncHistory}}<tr><td><code title="{{.Revision}}">{{revision .Revision}}</code></td><td>{{.Actor}}</td><td>{{timestamp .RequestedAt}}</td><td>{{.Phase}} · {{.Message}}</td>
+      <td>{{range .Waves}}<div>{{.Number}} · {{.Phase}} ({{.Resources}})</div>{{end}}</td></tr>{{end}}
+    </tbody></table></div>
+  {{end}}
+  {{if .Hooks}}<h2>Deploy hooks</h2><ul>{{range .Hooks}}<li>{{.Phase}} · {{.Name}} · {{.State}}</li>{{end}}</ul>{{end}}
+  {{if .OrphanedResources}}<h2>Orphaned resources</h2><ul>{{range .OrphanedResources}}<li>{{.Key}}</li>{{end}}</ul>{{end}}
+  <h2>Managed resources <span class="count">{{len .ManagedResources}}</span></h2>
+  {{if .ManagedResources}}<div class="table-panel"><table>
+    <thead><tr><th scope="col">Resource</th><th scope="col">Kind</th><th scope="col">Namespace</th><th scope="col">Node pool</th><th scope="col">Owner</th><th scope="col">Sync</th><th scope="col">Health</th><th scope="col">Message</th></tr></thead>
+    <tbody>
+      {{range .ManagedResources}}<tr>
+        <th scope="row">{{.Name}}</th>
+        <td>{{.Kind}}</td>
+        <td>{{or .Namespace "default"}}</td>
+        <td>{{or .NodePool "—"}}</td>
+        <td>{{$.App.Namespace}}/{{$.App.Application}}</td>
+        <td><span class="badge {{.Sync}}">{{or .Sync "Unknown"}}</span></td>
+        <td><span class="badge {{.Health}}">{{or .Health "Unknown"}}</span></td>
+        <td>{{or .Message "—"}}</td>
+      </tr>{{end}}
+    </tbody>
+  </table></div>{{else}}
+  <div class="empty">No managed resources have been reported.</div>
+  {{end}}
+</section>
+{{end}}{{end}}
