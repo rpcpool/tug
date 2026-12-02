@@ -128,6 +128,20 @@ variable "http_expose" {
   default     = true
   description = "Map the HTTP port to the host and register the service."
 }
+variable "allocation_readiness_port" {
+  type        = number
+  default     = null
+  description = "Allocation port for a Nomad HTTP /readyz check when http_expose is false."
+
+  validation {
+    condition = var.allocation_readiness_port == null ? true : (
+      var.allocation_readiness_port >= 1 &&
+      var.allocation_readiness_port <= 65535 &&
+      var.allocation_readiness_port == floor(var.allocation_readiness_port)
+    )
+    error_message = "allocation_readiness_port must be an integer from 1 to 65535."
+  }
+}
 variable "http_listen_address" {
   type        = string
   default     = null

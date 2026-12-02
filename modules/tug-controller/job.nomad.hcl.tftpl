@@ -21,7 +21,7 @@ job ${jsonencode(job_id)} {
       max_parallel = 1
       canary       = 0
 %{ if !http_expose ~}
-      health_check = "task_states"
+      health_check = ${jsonencode(allocation_readiness_port == null ? "task_states" : "checks")}
 %{ endif ~}
     }
 
@@ -45,6 +45,22 @@ job ${jsonencode(job_id)} {
         path = "/readyz"
         interval = "15s"
         timeout = "3s"
+      }
+    }
+%{ endif ~}
+%{ if allocation_readiness_port != null ~}
+    service {
+      name         = ${jsonencode(format("%s-readiness", job_id))}
+      provider     = "nomad"
+      address_mode = "alloc"
+      port         = "${allocation_readiness_port}"
+
+      check {
+        type         = "http"
+        address_mode = "alloc"
+        path         = "/readyz"
+        interval     = "10s"
+        timeout      = "3s"
       }
     }
 %{ endif ~}
