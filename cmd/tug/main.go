@@ -427,10 +427,11 @@ func runController(args []string, stdout, stderr io.Writer) error {
 
 func configureOIDC(ctx context.Context, requestGroups bool) (*webui.OIDC, error) {
 	cfg := webui.OIDCConfig{
-		IssuerURL:    os.Getenv("TUG_OIDC_ISSUER_URL"),
-		ClientID:     os.Getenv("TUG_OIDC_CLIENT_ID"),
-		ClientSecret: os.Getenv("TUG_OIDC_CLIENT_SECRET"),
-		BaseURL:      os.Getenv("TUG_OIDC_BASE_URL"),
+		IssuerURL:     os.Getenv("TUG_OIDC_ISSUER_URL"),
+		ClientID:      os.Getenv("TUG_OIDC_CLIENT_ID"),
+		ClientSecret:  os.Getenv("TUG_OIDC_CLIENT_SECRET"),
+		BaseURL:       os.Getenv("TUG_OIDC_BASE_URL"),
+		RequestGroups: requestGroups,
 	}
 	groups := os.Getenv("TUG_OIDC_ALLOWED_GROUPS")
 	scopes := os.Getenv("TUG_OIDC_SCOPES")
@@ -450,8 +451,6 @@ func configureOIDC(ctx context.Context, requestGroups bool) (*webui.OIDC, error)
 		if len(cfg.Scopes) == 0 {
 			return nil, errors.New("TUG_OIDC_SCOPES must contain at least one scope when set")
 		}
-	} else if requestGroups {
-		cfg.Scopes = []string{"openid", "email", "groups"}
 	}
 	discoveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

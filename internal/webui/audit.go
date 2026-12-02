@@ -12,6 +12,7 @@ import (
 const auditPageSize = 100
 
 type auditView struct {
+	sidebarView
 	Events []store.AuditEvent
 	Before string
 	Next   string
@@ -27,11 +28,12 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	groups := d.auth.Groups(r)
-	if d.access.CanReadAudit != nil && !d.access.CanReadAudit(groups) {
+	sidebar := d.sidebar(r)
+	if !sidebar.HasAudit {
 		http.Error(w, "audit access is required", http.StatusForbidden)
 		return
 	}
+	groups := d.auth.Groups(r)
 	var before time.Time
 	if raw := r.URL.Query().Get("before"); raw != "" {
 		var err error
@@ -61,7 +63,8 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Audit history is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	view := auditView{Events: events, Next: next}
+	view := auditView{sidebarView: sidebar, Events: events, Next: next}
+	view.Page = "audit"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := templates.ExecuteTemplate(w, "audit-page", view); err != nil {
 		return

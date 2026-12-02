@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rpcpool/triton/internal/store"
 	"golang.org/x/oauth2"
 )
 
@@ -26,12 +28,28 @@ func TestOIDCBrowserSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name   string
-		modify func(map[string]any)
-		tamper bool
-		status int
+		name                string
+		modify              func(map[string]any)
+		tamper              bool
+		status              int
+		offersProfile       bool
+		explicitScopes      []string
+		wantName, wantEmail string
 	}{
-		{name: "valid", status: http.StatusSeeOther},
+		{name: "default with profile", status: http.StatusSeeOther, offersProfile: true,
+			modify: func(claims map[string]any) {
+				claims["name"] = " Alice <Example> "
+				claims["preferred_username"] = "alice"
+			},
+			wantName: "Alice <Example>", wantEmail: "member@example.org"},
+		{name: "explicit scopes", status: http.StatusSeeOther, offersProfile: true, explicitScopes: []string{"email"},
+			wantName: "member@example.org"},
+		{name: "preferred username", status: http.StatusSeeOther, offersProfile: true,
+			modify:   func(claims map[string]any) { claims["name"] = " "; claims["preferred_username"] = "alice" },
+			wantName: "alice", wantEmail: "member@example.org"},
+		{name: "provider without profile", status: http.StatusSeeOther, wantName: "member@example.org"},
+		{name: "unverified email", status: http.StatusSeeOther,
+			modify: func(claims map[string]any) { claims["email_verified"] = false }, wantName: "Signed-in account"},
 		{name: "wrong nonce", modify: func(claims map[string]any) { claims["nonce"] = "wrong" }, status: http.StatusUnauthorized},
 		{name: "wrong audience", modify: func(claims map[string]any) { claims["aud"] = "different" }, status: http.StatusUnauthorized},
 		{name: "expired token", modify: func(claims map[string]any) { claims["exp"] = time.Now().Add(-time.Minute).Unix() }, status: http.StatusUnauthorized},
@@ -49,11 +67,15 @@ func TestOIDCBrowserSession(t *testing.T) {
 			provider = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/.well-known/openid-configuration":
-					writeOIDCJSON(w, map[string]any{
+					metadata := map[string]any{
 						"issuer": provider.URL, "jwks_uri": provider.URL + "/jwks",
 						"authorization_endpoint": provider.URL + "/authorize", "token_endpoint": provider.URL + "/token",
 						"id_token_signing_alg_values_supported": []string{"RS256"},
-					})
+					}
+					if tc.offersProfile {
+						metadata["scopes_supported"] = []string{"openid", "email", "groups", "profile"}
+					}
+					writeOIDCJSON(w, metadata)
 				case "/jwks":
 					writeOIDCJSON(w, map[string]any{"keys": []map[string]string{{
 						"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "test",
@@ -108,9 +130,7 @@ func TestOIDCBrowserSession(t *testing.T) {
 			cfg := OIDCConfig{
 				IssuerURL: provider.URL, BaseURL: "https://tug.example.org",
 				ClientID: "tug", ClientSecret: "secret", AllowedGroups: []string{"operators"},
-			}
-			if tc.name == "valid" {
-				cfg.Scopes = []string{"profile"}
+				Scopes: tc.explicitScopes,
 			}
 			discoveryCtx, cancelDiscovery := context.WithCancel(t.Context())
 			auth, err := NewOIDC(discoveryCtx, cfg)
@@ -120,6 +140,8 @@ func TestOIDCBrowserSession(t *testing.T) {
 			}
 			mux := http.NewServeMux()
 			auth.Register(mux)
+			dashboard := &dashboard{status: store.NewMemoryStore(), auth: auth}
+			mux.Handle("GET /applications", auth.Protect(http.HandlerFunc(dashboard.serve)))
 			mux.Handle("GET /{$}", auth.Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, auth.Identity(r))
 			})))
@@ -153,8 +175,10 @@ func TestOIDCBrowserSession(t *testing.T) {
 			}
 			authorize := location.Query()
 			wantScopes := []string{"openid", "email", "groups"}
-			if cfg.Scopes != nil {
-				wantScopes = []string{"openid", "profile"}
+			if tc.explicitScopes != nil {
+				wantScopes = append([]string{"openid"}, tc.explicitScopes...)
+			} else if tc.offersProfile {
+				wantScopes = append(wantScopes, "profile")
 			}
 			if authorize.Get("code_challenge_method") != "S256" ||
 				authorize.Get("state") == "" || authorize.Get("nonce") == "" || !slices.Equal(strings.Fields(authorize.Get("scope")), wantScopes) {
@@ -192,8 +216,27 @@ func TestOIDCBrowserSession(t *testing.T) {
 				t.Fatalf("session cookie expiry: %d", session.MaxAge)
 			}
 			page := oidcRequest(mux, http.MethodGet, "/", session, "", nil)
-			if page.Code != http.StatusOK || page.Body.String() != "member@example.org" {
+			wantIdentity := "member@example.org"
+			if tc.wantName == "Signed-in account" {
+				wantIdentity = "stable-subject"
+			}
+			if page.Code != http.StatusOK || page.Body.String() != wantIdentity {
 				t.Fatalf("signed-in page: %d %s", page.Code, page.Body)
+			}
+			page = oidcRequest(mux, http.MethodGet, "/applications", session, "", nil)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.AddCookie(session)
+			csrf := auth.CSRFToken(req)
+			body := page.Body.String()
+			if page.Code != http.StatusOK || !strings.Contains(body, `popovertarget="account-panel"`) ||
+				!strings.Contains(body, `id="account-name">`+html.EscapeString(tc.wantName)+`</strong>`) ||
+				!strings.Contains(body, `method="post" action="/auth/logout"`) || csrf == "" ||
+				!strings.Contains(body, `name="csrf_token" value="`+csrf+`"`) || strings.Contains(body, "stable-subject") ||
+				strings.Contains(body, "<p>member@example.org</p>") != (tc.wantEmail != "") {
+				t.Fatalf("account menu: %d %s", page.Code, body)
+			}
+			if tc.wantName == "Signed-in account" && strings.Contains(body, "member@example.org") {
+				t.Fatal("account menu displayed unverified email")
 			}
 			subject := oidcRequest(mux, http.MethodGet, "/subject", session, "", nil)
 			if subject.Code != http.StatusOK || subject.Body.String() != "stable-subject" {
@@ -213,9 +256,6 @@ func TestOIDCBrowserSession(t *testing.T) {
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("invalid logout response: %d", w.Code)
 			}
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.AddCookie(session)
-			csrf := auth.CSRFToken(req)
 			w = oidcRequest(mux, http.MethodPost, logoutPath+"?csrf_token="+url.QueryEscape(csrf), session, "", formHeaders)
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("logout with token in URL instead of form: %d", w.Code)

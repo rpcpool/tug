@@ -22,8 +22,6 @@ a:hover { color: white; }
 .brand-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--accent); color: #12392f; font-size: 17px; }
 nav a { color: var(--muted); text-decoration: none; }
 nav a[aria-current="page"] { color: var(--text); }
-.account { margin-left: auto; display: flex; align-items: center; gap: 14px; color: var(--muted); }
-.account span { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button { border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: #202d3c; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
 button:hover { background: #2a3b4d; }
 main { padding-block: 36px 72px; }
@@ -70,7 +68,6 @@ tbody tr:hover { background: #192532; }
 
 @media (max-width: 640px) {
   .wrap { width: calc(100% - 32px); }
-  .account { gap: 8px; }
   main { padding-block: 26px 48px; }
   .metrics, .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .detail-title { align-items: flex-start; flex-direction: column; gap: 10px; }
@@ -94,8 +91,19 @@ tbody tr:hover { background: #192532; }
 .sidebar-nav a { padding: 9px 11px; border: 1px solid transparent; border-radius: 6px; }
 .sidebar-nav a:hover { background: var(--panel); }
 .sidebar-nav a[aria-current="page"] { color: var(--accent); background: #172b2d; border-color: #2a4247; font-weight: 650; }
-.sidebar .account { margin: auto 0 0; display: grid; gap: 10px; padding-inline: 10px; }
-.sidebar .account span { max-width: 100%; }
+.account { margin-block-start: auto; }
+.account-trigger { display: none; }
+.account-trigger span { overflow: hidden; text-overflow: ellipsis; }
+.account-trigger::after { content: ""; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.account-panel { padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
+.account-panel p { margin: 4px 0 0; color: var(--muted); }
+.account-panel form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+
+@supports selector(:popover-open) {
+  .account-trigger { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 44px; text-align: start; }
+  .account-panel { inset: auto; left: 16px; bottom: 78px; width: min(256px, calc(100% - 32px)); margin: 0; box-shadow: 0 10px 30px #0007; }
+  .account-panel { left: anchor(left); bottom: calc(anchor(top) + 8px); position-try-fallbacks: flip-block; }
+}
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr)); gap: 14px; }
 .card { min-width: 0; height: 100%; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 17px 18px; }
 .card:focus-within, .card:hover { border-color: #4a6574; }
@@ -111,7 +119,10 @@ tbody tr:hover { background: #192532; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; gap: 12px; }
   .sidebar .brand { margin-left: 0; }
   .sidebar-nav { display: flex; flex-wrap: wrap; }
-  .sidebar .account { display: flex; padding: 0; }
+  .account-trigger { max-width: 256px; }
+  @supports selector(:popover-open) {
+    .account-panel { bottom: auto; top: 24px; top: calc(anchor(bottom) + 8px); }
+  }
 }
 
 .view-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }

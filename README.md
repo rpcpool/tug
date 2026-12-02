@@ -58,6 +58,8 @@ Tug also has a web UI. Open `/` on the controller's HTTP listener to see applica
 
 For OIDC sign-in, set `TUG_OIDC_ISSUER_URL`, `TUG_OIDC_CLIENT_ID`, `TUG_OIDC_CLIENT_SECRET`, and `TUG_OIDC_BASE_URL`. Register the browser-facing callback, for example `https://tug.example.com/auth/callback`.
 
+Tug requests the `profile` scope by default when the provider advertises it. The account menu shows the `name`, `preferred_username`, or verified `email` claim from the ID token. Set `TUG_OIDC_SCOPES` to choose the scopes explicitly.
+
 Use `--projects-file` to constrain each project's Git sources, resource kinds, and Nomad destinations. The controller applies those limits to scheduled refreshes, Git and Nomad events, and user-initiated deployments. Put the policy file under operator control and configure OIDC for the HTTP listener.
 
 Define named roles and bind them to OIDC groups within each project. Permissions from matching groups combine. A signed-in user receives only the actions granted in that project. For example:

@@ -27,7 +27,7 @@ func TestRolloutControlButtons(t *testing.T) {
 		{name: "cancelled", hold: &store.RolloutControl{State: store.RolloutCancelled}, want: "Clear cancellation", hide: "Cancel rollout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			view := dashboardView{CanSync: true, CanRollback: true, CanRollout: true, CSRFToken: "test-token", App: &store.ApplicationStatus{
+			view := dashboardView{CanSync: true, CanRollback: true, CanRollout: true, sidebarView: sidebarView{CSRFToken: "test-token"}, App: &store.ApplicationStatus{
 				Namespace: "default", Application: "example", TargetRevision: "main", RolloutControl: tc.hold,
 			}}
 			var body bytes.Buffer
@@ -43,7 +43,7 @@ func TestRolloutControlButtons(t *testing.T) {
 }
 
 func TestVersionHistoryAndRollbackPinControls(t *testing.T) {
-	view := dashboardView{CanSync: true, CanRollback: true, CanRollout: true, CSRFToken: "test-token", App: &store.ApplicationStatus{
+	view := dashboardView{CanSync: true, CanRollback: true, CanRollout: true, sidebarView: sidebarView{CSRFToken: "test-token"}, App: &store.ApplicationStatus{
 		Namespace: "default", Application: "example",
 		RevisionOverride: &store.RevisionOverride{Revision: "1111111111111111111111111111111111111111", Actor: "operator"},
 		VersionHistory: []store.ApplicationVersion{{
@@ -154,7 +154,7 @@ func TestAuditTrailRequiresSessionAndFiltersByProject(t *testing.T) {
 		}
 	}
 	auth := &OIDC{sessions: map[string]session{
-		"session-key": {subject: "subject-a", identity: "alice@example.test", groups: []string{"commerce-auditors"}, expires: time.Now().Add(time.Hour)},
+		"session-key": {subject: "subject-a", identity: "alice@example.test", name: "Alice Example", email: "alice@example.test", csrf: "audit-csrf", groups: []string{"commerce-auditors"}, expires: time.Now().Add(time.Hour)},
 	}}
 	access := Access{Audit: audit, CanReadAudit: func(groups []string) bool {
 		return slices.Contains(groups, "commerce-auditors")
@@ -168,12 +168,15 @@ func TestAuditTrailRequiresSessionAndFiltersByProject(t *testing.T) {
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "alice@example.test") ||
+		!strings.Contains(w.Body.String(), `id="account-name">Alice Example</strong>`) ||
+		!strings.Contains(w.Body.String(), `href="/audit" aria-current="page"`) ||
+		!strings.Contains(w.Body.String(), `name="csrf_token" value="audit-csrf"`) ||
 		strings.Contains(w.Body.String(), "bob@example.test") || strings.Contains(w.Body.String(), "private-payroll") ||
 		strings.Contains(w.Body.String(), "before=") {
 		t.Fatalf("audit visibility returned %d: %s", w.Code, w.Body.String())
 	}
 	events, err := audit.ListAudit(ctx, time.Time{}, 1, nil)
-	if err != nil || len(events) != 1 || events[0].Action != "audit_read" || events[0].Actor != "subject-a" {
+	if err != nil || len(events) != 1 || events[0].Action != "audit_read" || events[0].Actor != "subject-a" || events[0].ActorName != "alice@example.test" {
 		t.Fatalf("audit read lacks authenticated provenance: %+v, %v", events, err)
 	}
 }
@@ -207,6 +210,7 @@ func TestAnonymousReadIsProjectScopedAndReadOnly(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "public-app") ||
 		strings.Contains(w.Body.String(), "private-app") || strings.Contains(w.Body.String(), "Sync application") ||
 		strings.Contains(w.Body.String(), "Sync all applications") ||
+		strings.Contains(w.Body.String(), `id="account-panel"`) ||
 		!strings.Contains(w.Body.String(), `href="/auth/login"`) {
 		t.Fatalf("unexpected anonymous dashboard response (%d): %s", w.Code, w.Body.String())
 	}

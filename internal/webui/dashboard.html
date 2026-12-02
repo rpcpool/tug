@@ -11,18 +11,7 @@
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
-    <a class="brand" href="/applications"><span class="brand-mark" aria-hidden="true">T</span>Tug</a>
-    <nav aria-label="Primary" class="sidebar-nav">
-      <a href="/applications"{{if eq .Page "applications"}} aria-current="page"{{end}}>Applications</a>
-      <a href="/applicationsets"{{if eq .Page "applicationsets"}} aria-current="page"{{end}}>ApplicationSets</a>
-      {{if .HasAudit}}<a href="/audit">Audit trail</a>{{end}}
-    </nav>
-    {{if .Identity}}<div class="account"><span title="{{.Identity}}">{{.Identity}}</span><form method="post" action="/auth/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button type="submit">Sign out</button>
-    </form></div>{{else if .OIDCEnabled}}<div class="account"><a href="/auth/login">Sign in</a></div>{{end}}
-  </aside>
+  {{template "sidebar" .}}
 <main class="wrap">
   {{if .App}}
     <a class="back" href="/applications">← All applications</a>
@@ -39,6 +28,28 @@
 </div>
 </body>
 </html>{{end}}
+
+{{define "sidebar"}}
+<aside class="sidebar">
+  <a class="brand" href="/applications"><span class="brand-mark" aria-hidden="true">T</span>Tug</a>
+  <nav aria-label="Primary" class="sidebar-nav">
+    <a href="/applications"{{if eq .Page "applications"}} aria-current="page"{{end}}>Applications</a>
+    <a href="/applicationsets"{{if eq .Page "applicationsets"}} aria-current="page"{{end}}>ApplicationSets</a>
+    {{if .HasAudit}}<a href="/audit"{{if eq .Page "audit"}} aria-current="page"{{end}}>Audit trail</a>{{end}}
+  </nav>
+  {{if .AccountName}}<div class="account">
+    <button type="button" class="account-trigger" popovertarget="account-panel"><span>{{.AccountName}}</span></button>
+    <div id="account-panel" class="account-panel" popover="auto" role="group" aria-labelledby="account-name">
+      <strong id="account-name">{{.AccountName}}</strong>
+      {{if .AccountEmail}}<p>{{.AccountEmail}}</p>{{end}}
+      <form method="post" action="/auth/logout">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit">Sign out</button>
+      </form>
+    </div>
+  </div>{{else if .OIDCEnabled}}<div class="account"><a href="/auth/login">Sign in</a></div>{{end}}
+</aside>
+{{end}}
 
 {{define "dashboard"}}
 <section id="dashboard" aria-label="Reported application status"
