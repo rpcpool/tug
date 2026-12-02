@@ -130,14 +130,15 @@ job ${jsonencode(job_id)} {
       }
 %{ endif ~}
 %{ if applications_hcl != "" ~}
+      # Decode inline HCL as data so Tug receives its own template expressions.
       template {
-        data        = ${jsonencode(replace(replace(applications_hcl, "$${", "$$${"), "%%{", "%%%{"))}
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(applications_hcl)))}
         destination = "local/applications.app.hcl"
       }
 %{ endif ~}
 %{ if projects_hcl != "" ~}
       template {
-        data        = ${jsonencode(replace(replace(projects_hcl, "$${", "$$${"), "%%{", "%%%{"))}
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(projects_hcl)))}
         destination = "local/projects.hcl"
       }
 %{ endif ~}
