@@ -100,9 +100,9 @@ tbody tr:hover { background: #192532; }
 .account-panel form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 
 @supports selector(:popover-open) {
-  .account-trigger { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 44px; text-align: start; }
+  .account-trigger { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 44px; text-align: start; anchor-name: --account-trigger; }
   .account-panel { inset: auto; left: 16px; bottom: 78px; width: min(256px, calc(100% - 32px)); margin: 0; box-shadow: 0 10px 30px #0007; }
-  .account-panel { left: anchor(left); bottom: calc(anchor(top) + 8px); position-try-fallbacks: flip-block; }
+  .account-panel { position-anchor: --account-trigger; left: anchor(left); bottom: calc(anchor(top) + 8px); position-try-fallbacks: flip-block; }
 }
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr)); gap: 14px; }
 .card { min-width: 0; height: 100%; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 17px 18px; }
@@ -115,7 +115,7 @@ tbody tr:hover { background: #192532; }
 .card-facts dd { overflow-wrap: anywhere; }
 
 @media (max-width: 720px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; gap: 12px; }
   .sidebar .brand { margin-left: 0; }
   .sidebar-nav { display: flex; flex-wrap: wrap; }
