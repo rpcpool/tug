@@ -119,6 +119,11 @@ variable "oidc_base_url" {
   type    = string
   default = ""
 }
+variable "opa_decision_url" {
+  type        = string
+  default     = ""
+  description = "Optional OPA Data API URL for Nomad job decisions. An empty value disables OPA."
+}
 variable "projects_hcl" {
   type    = string
   default = ""
