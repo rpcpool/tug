@@ -193,12 +193,16 @@ func (s *StaticAppProvider) ListApplications(_ context.Context) ([]spec.Applicat
 
 // DiffEntry describes the sync and health state of a single resource during Diff/Reconcile.
 type DiffEntry struct {
-	owned    bool
-	Wave     int
-	Resource store.ResourceRef
-	Drifted  bool
-	Pruned   bool
-	Details  string
+	owned             bool
+	Wave              int
+	Resource          store.ResourceRef
+	Drifted           bool
+	Pruned            bool
+	Details           string
+	Placement         []PlacementFinding
+	PolicyFindings    []JobFinding
+	ValidationMessage string
+	Blocked           bool
 }
 
 // PlanReport summarizes the result of comparing an Application's desired manifests against Nomad.
@@ -219,6 +223,7 @@ type PlanReport struct {
 	Orphaned       []store.ResourceRef
 	SyncStatus     store.SyncStatusCode
 	HealthStatus   store.HealthStatusCode
+	CheckHooks     bool
 }
 
 // ApplicationReconciler reconciles tug Applications by fetching desired manifests
@@ -235,6 +240,7 @@ type ApplicationReconciler struct {
 	Audit            store.AuditStore
 	Logger           *slog.Logger
 	Projects         spec.ProjectPolicy
+	JobPolicy        JobPolicy
 	applicationLocks [64]sync.Mutex
 	rolloutMu        sync.Mutex
 
@@ -598,10 +604,11 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 			return nil, err
 		}
 	}
-	if r.Projects.Configured() || app.RegionalDeployment != "" {
+	checkRegion := r.Projects.Configured() || app.RegionalDeployment != ""
+	if checkRegion || r.JobPolicy != nil {
 		for _, manifest := range bundle.Jobs {
 			job := manifest.Job
-			if job.IsMultiregion() || (job.Region != nil && *job.Region != "" && *job.Region != app.Destination.Region) {
+			if job.IsMultiregion() || (checkRegion && job.Region != nil && *job.Region != "" && *job.Region != app.Destination.Region) {
 				return nil, fmt.Errorf("job %s must use the authorized application region", *job.ID)
 			}
 		}
@@ -633,6 +640,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		SyncStatus:   store.SyncStatusSynced,
 		HealthStatus: store.HealthStatusHealthy,
 		previous:     prevStatus,
+		CheckHooks:   len(bundle.Hooks) > 0 && r.jobChecksRequired(app),
 	}
 	report.waitFinalWave = options.manual || app.Rollout != nil || len(bundle.Hooks) > 0
 
@@ -817,6 +825,17 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 
 	planResp, _, err := r.Nomad.Jobs.Plan(desired, true, wOpts)
 	if err != nil {
+		if r.jobChecksRequired(app) {
+			ref.Sync, ref.Health = store.SyncStatusOutOfSync, store.HealthStatusUnknown
+			entry := DiffEntry{
+				Resource: ref, Drifted: true, owned: owned, Blocked: true,
+				ValidationMessage: "Nomad job plan unavailable",
+			}
+			if apply {
+				return entry, entry.validationError()
+			}
+			return entry, nil
+		}
 		if preview {
 			ref.Sync, ref.Health = store.SyncStatusOutOfSync, store.HealthStatusUnknown
 			ref.Message = "Nomad plan unavailable: " + err.Error()
@@ -827,10 +846,17 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 
 	drifted := liveJob == nil || !owned || jobDiffHasChanges(planResp)
 
+	entry := DiffEntry{Resource: ref, owned: owned, Drifted: drifted}
 	details := "in sync"
 	if drifted {
 		details = summarizeJobDiff(planResp)
+		if apply || preview {
+			r.checkJob(ctx, app, &entry, desired, planResp)
+		}
 		if apply {
+			if err := entry.validationError(); err != nil {
+				return entry, err
+			}
 			reg, regErr := r.registerOwnedJob(desired, liveJob, wOpts)
 			if regErr != nil {
 				return DiffEntry{}, fmt.Errorf("register job %s/%s: %w", ns, jobID, regErr)
@@ -855,12 +881,8 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 	}
 
 	ref.Message = details
-	return DiffEntry{
-		Resource: ref,
-		owned:    owned,
-		Drifted:  drifted,
-		Details:  details,
-	}, nil
+	entry.Resource, entry.owned, entry.Details = ref, owned, details
+	return entry, nil
 }
 
 func jobDiffHasChanges(plan *api.JobPlanResponse) bool {

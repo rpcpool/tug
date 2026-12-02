@@ -25,6 +25,7 @@ import (
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/jobpolicy"
 	"github.com/rpcpool/triton/internal/operator"
 	"github.com/rpcpool/triton/internal/reconciler"
 	"github.com/rpcpool/triton/internal/spec"
@@ -210,9 +211,18 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	listenAddr := fs.String("listen-addr", envOr("TUG_LISTEN_ADDR", ":8080"), "HTTP listen address for /healthz, /readyz, /api/v1/applications, and /api/v1/webhooks/git")
 	pprofAddr := fs.String("pprof-addr", envOr("TUG_PPROF_ADDR", ""), "Optional pprof listener address, for example 127.0.0.1:6060")
 	webhookSecret := fs.String("webhook-secret", envOr("TUG_WEBHOOK_SECRET", ""), "Optional shared secret for verifying Git push webhook signatures/tokens")
+	opaDecisionURL := fs.String("opa-decision-url", os.Getenv("TUG_OPA_DECISION_URL"), "Optional OPA Data API URL for Nomad job decisions")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var jobPolicy reconciler.JobPolicy
+	if *opaDecisionURL != "" {
+		opa, err := jobpolicy.NewOPA(*opaDecisionURL)
+		if err != nil {
+			return err
+		}
+		jobPolicy = opa
 	}
 	eventNamespaces, err := parseNomadEventNamespaces(*nomadEventNamespace, *nomadEventNamespaces)
 	if err != nil {
@@ -286,6 +296,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	)
 	appRec.Projects = projects
 	appRec.Audit = auditStore
+	appRec.JobPolicy = jobPolicy
 
 	// Sources:
 	// 1. Periodic resync source enumerating all declared Applications
@@ -590,6 +601,9 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "  - %-10s %s/%s: sync=%s health=%s (%s)\n",
 				e.Resource.Kind, e.Resource.Namespace, e.Resource.Name,
 				e.Resource.Sync, e.Resource.Health, details)
+			for _, placement := range e.Placement {
+				fmt.Fprintf(stdout, "      %s\n", placement.Summary())
+			}
 		}
 		fmt.Fprintln(stdout)
 	}

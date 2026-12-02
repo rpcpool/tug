@@ -41,6 +41,12 @@ A RegionalDeployment repeats one Application across Nomad regions reachable thro
 
 Tug supports Nomad jobs, namespaces, quotas, CSI volumes, and variables. See [example manifests](examples/manifests) for the file names and HCL syntax. Job diffs use Nomad's plan API.
 
+### Job placement and policy
+
+Deployment previews and `tug diff` show task groups the Nomad plan could not place. Findings include the node pool, unmet constraints, and exhausted resources when Nomad supplies them. Placement findings are advisory by default. Set `require_placement = true` in an operator-managed project to block a job when Nomad reports unplaced allocations or cannot return a plan. A controller can also require an [OPA decision](examples/opa).
+
+Tug uses a fresh plan when it is about to register a changed or new job, including during automated sync, rollback, and self-heal. Deploy hooks run their checks immediately before registration. Checks apply to each job in wave order. Set up dependencies in earlier waves so Nomad can plan the jobs that need them. A blocked job stops the sync when Tug reaches it. Earlier writes stay in place, and other deployments can consume capacity after a successful dry run.
+
 ### Sync waves
 
 Put a [`waves.hcl` file](examples/manifests/waves.hcl) at the root of the manifest directory to assign integer waves by resource identity. For example, `"Job/guestbook/guestbook" = 10` puts the job in wave 10. Use `global` as the namespace for namespaces and quotas. Unlisted resources use their existing filename prefix or default to wave 0.

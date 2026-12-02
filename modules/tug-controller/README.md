@@ -26,4 +26,8 @@ Set `allocation_readiness_port` with `http_expose = false` to make deployment he
 
 For OIDC, set `oidc_issuer_url`, `oidc_base_url`, and `oidc_secret_path`. Register `/auth/callback` at the browser-facing base URL. The task reads `client_secret` from Vault at runtime. It also reads `client_id` unless supplied as `oidc_client_id`. The OIDC path needs Vault access in both Nomad credential modes. Use `oidc_allowed_groups` to restrict sign-in and `projects_hcl` to define project access.
 
+## Job policy
+
+Set `opa_decision_url` to an OPA Data API decision endpoint to check jobs before registration. If you run OPA in the controller group, add the OPA task through `extra_tasks_hcl` and use a loopback URL. See the [OPA example](../../examples/opa) for the decision contract.
+
 See [the example](../../examples/tofu-controller) for a complete caller configuration.

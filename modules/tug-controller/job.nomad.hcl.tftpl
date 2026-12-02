@@ -103,6 +103,9 @@ job ${jsonencode(job_id)} {
         TUG_NOMAD_EVENT_NAMESPACE = ${jsonencode(nomad_event_namespace)}
 %{ endif ~}
         TUG_LISTEN_ADDR          = ${jsonencode(http_listen_address)}
+%{ if opa_decision_url != "" ~}
+        TUG_OPA_DECISION_URL    = ${jsonencode(opa_decision_url)}
+%{ endif ~}
 %{ if bootstrap_repo != "" ~}
         TUG_BOOTSTRAP_REPO       = ${jsonencode(bootstrap_repo)}
         TUG_BOOTSTRAP_PATH       = ${jsonencode(bootstrap_path)}

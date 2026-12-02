@@ -205,6 +205,10 @@ func (d *deploymentHTTP) register(mux *http.ServeMux, auth *webui.OIDC) {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
+			if plan.HasBlockingJobChecks() {
+				http.Error(w, "Job checks blocked this sync. Open the deployment preview for details.", http.StatusConflict)
+				return
+			}
 			if err = d.recordAudit(auth, r, "sync", app.Project, ns+"/"+name, plan.Revision, "", "requested"); err != nil {
 				http.Error(w, "Audit history is unavailable", http.StatusServiceUnavailable)
 				return
@@ -329,7 +333,7 @@ func (d *deploymentHTTP) register(mux *http.ServeMux, auth *webui.OIDC) {
 			CSRF, Configuration string
 			CanDeploy           bool
 			Action              string
-		}{report, auth.CSRFToken(r), reconciler.ConfigurationDigest(*app), report.Revision != "local", action})
+		}{report, auth.CSRFToken(r), reconciler.ConfigurationDigest(*app), report.Revision != "local" && !report.HasBlockingJobChecks(), action})
 	})))
 	mux.Handle("POST /application/operation", auth.ProtectAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
@@ -435,10 +439,15 @@ var deploymentPreview = template.Must(template.New("preview").Parse(`<!doctype h
 <main class="wrap"><a href="/applications">Applications</a><h1>{{if eq .Action "rollback"}}Review rollback{{else}}Review sync{{end}} for {{.Report.Application.Name}}</h1>
 <p>Revision <code>{{.Report.Revision}}</code></p>
 {{if .Report.Entries}}<div class="table-panel"><table><thead><tr><th>Wave</th><th>Resource</th><th>Planned change</th></tr></thead><tbody>
-{{range .Report.Entries}}<tr><td>{{.Wave}}</td><td>{{.Resource.Key}}</td><td>{{.Details}}</td></tr>{{end}}
+{{range .Report.Entries}}<tr><td>{{.Wave}}</td><td>{{.Resource.Key}}</td><td>{{.Details}}
+{{if .Blocked}}<p><strong>Blocked by job checks</strong></p>{{end}}
+{{if .ValidationMessage}}<p>{{.ValidationMessage}}</p>{{end}}
+{{if .Placement}}<ul>{{range .Placement}}<li>{{.Summary}}</li>{{end}}</ul>{{end}}
+{{if .PolicyFindings}}<ul>{{range .PolicyFindings}}<li>{{if .Code}}<code>{{.Code}}</code> {{end}}{{.Message}}</li>{{end}}</ul>{{end}}
+</td></tr>{{end}}
 </tbody></table></div>{{end}}
 {{if .Report.Orphaned}}<h2>Resources removed from Git</h2><ul>{{range .Report.Orphaned}}<li>{{.Key}}</li>{{end}}</ul>{{end}}
-{{if .Report.Bundle.Hooks}}<h2>Deploy hooks</h2><ul>{{range .Report.Bundle.Hooks}}<li>{{.Phase}} · {{.Job.ID}}</li>{{end}}</ul>{{end}}
+{{if .Report.Bundle.Hooks}}<h2>Deploy hooks</h2>{{if .Report.CheckHooks}}<p>Tug runs job checks for each hook when it is ready to register.</p>{{end}}<ul>{{range .Report.Bundle.Hooks}}<li>{{.Phase}} · {{.Job.ID}}</li>{{end}}</ul>{{end}}
 {{if .CanDeploy}}<form method="post" action="/application/operation" class="operation">
 <input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <input type="hidden" name="namespace" value="{{.Report.Application.Namespace}}">

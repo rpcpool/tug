@@ -18,15 +18,16 @@ import (
 // Project defines the sources, destinations, and resource kinds an Application
 // may use, and which authenticated groups have access to its Applications.
 type Project struct {
-	Name         string               `hcl:"name,label" json:"name" yaml:"name"`
-	Sources      []string             `hcl:"sources,optional" json:"sources" yaml:"sources"`
-	Destinations []Destination        `hcl:"destination,block" json:"destinations" yaml:"destinations"`
-	Kinds        []string             `hcl:"kinds,optional" json:"kinds" yaml:"kinds"`
-	ViewGroups   []string             `hcl:"view_groups,optional" json:"view_groups" yaml:"view_groups"`
-	SyncGroups   []string             `hcl:"sync_groups,optional" json:"sync_groups" yaml:"sync_groups"`
-	Roles        []ProjectRole        `hcl:"role,block" json:"roles" yaml:"roles"`
-	RoleBindings []ProjectRoleBinding `hcl:"role_binding,block" json:"role_bindings" yaml:"role_bindings"`
-	PublicRead   bool                 `hcl:"public_read,optional" json:"public_read" yaml:"public_read"`
+	Name             string               `hcl:"name,label" json:"name" yaml:"name"`
+	Sources          []string             `hcl:"sources,optional" json:"sources" yaml:"sources"`
+	Destinations     []Destination        `hcl:"destination,block" json:"destinations" yaml:"destinations"`
+	Kinds            []string             `hcl:"kinds,optional" json:"kinds" yaml:"kinds"`
+	ViewGroups       []string             `hcl:"view_groups,optional" json:"view_groups" yaml:"view_groups"`
+	SyncGroups       []string             `hcl:"sync_groups,optional" json:"sync_groups" yaml:"sync_groups"`
+	Roles            []ProjectRole        `hcl:"role,block" json:"roles" yaml:"roles"`
+	RoleBindings     []ProjectRoleBinding `hcl:"role_binding,block" json:"role_bindings" yaml:"role_bindings"`
+	PublicRead       bool                 `hcl:"public_read,optional" json:"public_read" yaml:"public_read"`
+	RequirePlacement bool                 `hcl:"require_placement,optional" json:"require_placement" yaml:"require_placement"`
 }
 
 type projectDocument struct {
@@ -122,6 +123,12 @@ func (p Project) validate() error {
 // empty explicit file denies all projects.
 func (p ProjectPolicy) Configured() bool {
 	return p.projects != nil
+}
+
+// RequiresPlacement reports whether the project requires a feasible Nomad plan before job registration.
+func (p ProjectPolicy) RequiresPlacement(app Application) bool {
+	app.ApplyDefaults()
+	return p.projects[app.Project].RequirePlacement
 }
 
 // ValidateGeneratorSource authorizes the Git input before a generator fetches it.
