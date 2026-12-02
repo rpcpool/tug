@@ -50,9 +50,16 @@ resource "nomad_job" "tug" {
     projects_hcl            = var.projects_hcl
     cpu                     = var.cpu
     memory_mb               = var.memory_mb
+
+    allocation_readiness_port = var.allocation_readiness_port
   })
 
   lifecycle {
+    precondition {
+      condition     = var.allocation_readiness_port == null || !var.http_expose
+      error_message = "Set http_expose to false when using allocation_readiness_port."
+    }
+
     precondition {
       condition     = (var.bootstrap_repo != "") != (var.applications_hcl != "")
       error_message = "Set exactly one of bootstrap_repo and applications_hcl."

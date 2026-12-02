@@ -22,6 +22,8 @@ With the default credential mode, Tug gets a Nomad token from the Vault Nomad se
 
 The module maps the HTTP port and registers a service with a `/readyz` check by default. To serve Tug through a proxy in the same group, set `http_listen_address = "127.0.0.1:8080"` and `http_expose = false`. Use `extra_tasks_hcl` for the proxy task and `extra_network_hcl` for additional bridge settings.
 
+Set `allocation_readiness_port` with `http_expose = false` to make deployment health depend on an HTTP check at `/readyz`. The readiness task must listen on that port on the allocation IP. The module registers the check in Nomad and leaves the port unmapped on the host.
+
 For OIDC, set `oidc_issuer_url`, `oidc_base_url`, and `oidc_secret_path`. Register `/auth/callback` at the browser-facing base URL. The task reads `client_secret` from Vault at runtime. It also reads `client_id` unless supplied as `oidc_client_id`. The OIDC path needs Vault access in both Nomad credential modes. Use `oidc_allowed_groups` to restrict sign-in and `projects_hcl` to define project access.
 
 See [the example](../../examples/tofu-controller) for a complete caller configuration.
