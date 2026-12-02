@@ -1,9 +1,9 @@
 {{define "audit-page"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Audit trail · Tug</title><link rel="stylesheet" href="/assets/dashboard.css"></head>
-<body><main class="wrap"><a href="/applications">Applications</a><h1>Audit trail</h1>
+<body><div class="shell">{{template "sidebar" .}}<main class="wrap"><h1>Audit trail</h1>
 {{if .Events}}<div class="table-panel"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Revision</th><th>Result</th></tr></thead><tbody>
 {{range .Events}}<tr><td>{{timestamp .At}}</td><td title="{{.Actor}}">{{or .ActorName .Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td><code title="{{.Revision}}">{{revision .Revision}}</code></td><td>{{.Outcome}}</td></tr>{{end}}
 </tbody></table></div>{{else}}<div class="empty">No audit events are available.</div>{{end}}
 {{if .Next}}<p><a href="{{.Next}}">Older events</a></p>{{end}}
-</main></body></html>{{end}}
+</main></div></body></html>{{end}}

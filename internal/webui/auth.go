@@ -38,6 +38,7 @@ type OIDCConfig struct {
 	BaseURL       string
 	AllowedGroups []string
 	Scopes        []string
+	RequestGroups bool
 }
 
 type pendingLogin struct {
@@ -48,6 +49,7 @@ type pendingLogin struct {
 type session struct {
 	subject        string
 	identity, csrf string
+	name, email    string
 	groups         []string
 	expires        time.Time
 }
@@ -90,7 +92,8 @@ func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 		return nil, fmt.Errorf("OIDC discovery: %w", err)
 	}
 	var metadata struct {
-		JWKSURL string `json:"jwks_uri"`
+		JWKSURL         string   `json:"jwks_uri"`
+		ScopesSupported []string `json:"scopes_supported"`
 	}
 	if err := provider.Claims(&metadata); err != nil {
 		return nil, fmt.Errorf("OIDC provider metadata: %w", err)
@@ -109,8 +112,11 @@ func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 	scopes := slices.Clone(cfg.Scopes)
 	if scopes == nil {
 		scopes = []string{oidc.ScopeOpenID, "email"}
-		if len(cfg.AllowedGroups) > 0 {
+		if cfg.RequestGroups || len(cfg.AllowedGroups) > 0 {
 			scopes = append(scopes, "groups")
+		}
+		if slices.Contains(metadata.ScopesSupported, "profile") {
+			scopes = append(scopes, "profile")
 		}
 	} else if !slices.Contains(scopes, oidc.ScopeOpenID) {
 		scopes = append([]string{oidc.ScopeOpenID}, scopes...)
@@ -299,6 +305,8 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	var claims struct {
 		AuthorizedParty string   `json:"azp"`
+		Name            string   `json:"name"`
+		PreferredName   string   `json:"preferred_username"`
 		Email           string   `json:"email"`
 		EmailVerified   bool     `json:"email_verified"`
 		Groups          []string `json:"groups"`
@@ -314,19 +322,24 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign-in is restricted to configured groups", http.StatusForbidden)
 		return
 	}
-	identity := id.Subject
+	s := session{subject: id.Subject, identity: id.Subject, groups: claims.Groups, expires: id.Expiry}
 	if claims.EmailVerified && claims.Email != "" {
-		identity = claims.Email
+		s.identity = claims.Email
+		s.email = strings.TrimSpace(claims.Email)
 	}
-	o.createSession(w, r, id.Subject, identity, claims.Groups, id.Expiry)
+	s.name = strings.TrimSpace(claims.Name)
+	if s.name == "" {
+		s.name = strings.TrimSpace(claims.PreferredName)
+	}
+	o.createSession(w, r, s)
 }
 
-func (o *OIDC) createSession(w http.ResponseWriter, r *http.Request, subject, identity string, groups []string, expiry time.Time) {
+func (o *OIDC) createSession(w http.ResponseWriter, r *http.Request, s session) {
 	now := time.Now()
-	if expiry.After(now.Add(sessionLifetime)) {
-		expiry = now.Add(sessionLifetime)
+	if s.expires.After(now.Add(sessionLifetime)) {
+		s.expires = now.Add(sessionLifetime)
 	}
-	maxAge := int(expiry.Sub(now) / time.Second)
+	maxAge := int(s.expires.Sub(now) / time.Second)
 	if maxAge <= 0 {
 		http.Error(w, "identity token has expired", http.StatusUnauthorized)
 		return
@@ -346,7 +359,8 @@ func (o *OIDC) createSession(w http.ResponseWriter, r *http.Request, subject, id
 		http.Error(w, "too many active sessions", http.StatusServiceUnavailable)
 		return
 	}
-	o.sessions[key] = session{subject: subject, identity: identity, csrf: rand.Text(), groups: groups, expires: expiry}
+	s.csrf = rand.Text()
+	o.sessions[key] = s
 	o.mu.Unlock()
 
 	o.setCookie(w, "session", key, maxAge)

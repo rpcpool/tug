@@ -115,9 +115,33 @@ func (a Access) FilterStatuses(r *http.Request, auth *OIDC, statuses []store.App
 	return visible
 }
 
+type sidebarView struct {
+	AccountName  string
+	AccountEmail string
+	CSRFToken    string
+	HasAudit     bool
+	OIDCEnabled  bool
+	Page         string
+}
+
+func (d *dashboard) sidebar(r *http.Request) sidebarView {
+	if d.auth == nil {
+		return sidebarView{}
+	}
+	view := sidebarView{OIDCEnabled: true}
+	if _, s, ok := d.auth.session(r); ok {
+		view.CSRFToken = s.csrf
+		view.HasAudit = d.access.Audit != nil && (d.access.CanReadAudit == nil || d.access.CanReadAudit(slices.Clone(s.groups)))
+		view.AccountName = cmp.Or(s.name, s.email, "Signed-in account")
+		if s.email != view.AccountName {
+			view.AccountEmail = s.email
+		}
+	}
+	return view
+}
+
 type dashboardView struct {
-	Identity    string
-	CSRFToken   string
+	sidebarView
 	Query       string
 	Apps        []store.ApplicationStatus
 	App         *store.ApplicationStatus
@@ -133,13 +157,10 @@ type dashboardView struct {
 	CanSyncAll  bool
 	CanSyncApps map[string]bool
 	Live        bool
-	HasAudit    bool
-	OIDCEnabled bool
 	Namespace   string
 	NodePool    string
 	Namespaces  []string
 	NodePools   []string
-	Page        string
 	SetName     string
 	Sets        []applicationSetCard
 	View        string
@@ -204,16 +225,9 @@ func (d *dashboard) serve(w http.ResponseWriter, r *http.Request) {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Application, b.Application))
 	})
 
-	var view dashboardView
+	view := dashboardView{sidebarView: d.sidebar(r)}
 	view.View = viewMode(r.URL.Query().Get("view"))
 	_, view.Live = d.status.(statusChanges)
-	view.OIDCEnabled = d.auth != nil
-	view.HasAudit = d.auth != nil && d.auth.Subject(r) != "" && d.access.Audit != nil &&
-		(d.access.CanReadAudit == nil || d.access.CanReadAudit(d.auth.Groups(r)))
-	if d.auth != nil {
-		view.Identity = d.auth.Identity(r)
-		view.CSRFToken = d.auth.CSRFToken(r)
-	}
 	view.CanSyncApps = make(map[string]bool, len(statuses))
 	if d.auth != nil && d.auth.Identity(r) != "" && d.access.Can != nil {
 		groups := d.auth.Groups(r)
