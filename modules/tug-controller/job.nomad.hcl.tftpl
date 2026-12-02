@@ -108,10 +108,10 @@ job ${jsonencode(job_id)} {
         TUG_BOOTSTRAP_PATH       = ${jsonencode(bootstrap_path)}
         TUG_BOOTSTRAP_REVISION   = ${jsonencode(bootstrap_revision)}
 %{ else ~}
-        TUG_APPS_DIR = "/local/applications.app.hcl"
+        TUG_APPS_DIR = "$$${NOMAD_TASK_DIR}/applications.app.hcl"
 %{ endif ~}
 %{ if projects_hcl != "" ~}
-        TUG_PROJECTS_FILE = "/local/projects.hcl"
+        TUG_PROJECTS_FILE = "$$${NOMAD_TASK_DIR}/projects.hcl"
 %{ endif ~}
 %{ if oidc_issuer_url != "" ~}
         TUG_OIDC_ISSUER_URL = ${jsonencode(oidc_issuer_url)}
