@@ -262,7 +262,11 @@ func NewApplicationReconciler(apps ApplicationProvider, fetcher git.Fetcher, nom
 // resources back to their owning Application Key (via `Meta["tug.app"]` or tracked inventory)
 // to trigger immediate self-healing or health status updates.
 func (r *ApplicationReconciler) NomadEventMapper() operator.EventMapper {
-	return func(ev api.Event) []operator.Key {
+	return func(ev api.Event, streamNamespace string) []operator.Key {
+		defaultKeys := operator.DefaultNomadEventMapper(ev, streamNamespace)
+		if len(defaultKeys) == 0 {
+			return nil
+		}
 		if ev.Topic == api.TopicJob {
 			if job, err := ev.Job(); err == nil && job != nil {
 				if appName := job.Meta[MetaApp]; appName != "" {
@@ -280,7 +284,6 @@ func (r *ApplicationReconciler) NomadEventMapper() operator.EventMapper {
 		}
 
 		// Fall back to looking up the resource in our known inventory ownership index.
-		defaultKeys := operator.DefaultNomadEventMapper(ev)
 		var out []operator.Key
 		r.ownerMu.RLock()
 		defer r.ownerMu.RUnlock()

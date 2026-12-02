@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +203,44 @@ func TestWebhookHTTPHandlerRoutesAndReconciles(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("timed out waiting for reconciliation from %s", endpoint)
 		}
+	}
+}
+
+func TestParseNomadEventNamespaces(t *testing.T) {
+	for _, tt := range []struct {
+		name, single, list, errorContains string
+		want                              []string
+	}{
+		{name: "omitted", want: []string{"*"}},
+		{name: "single", single: "apps", want: []string{"apps"}},
+		{name: "single wildcard", single: "*", want: []string{"*"}},
+		{name: "plural wildcard", list: "*", want: []string{"*"}},
+		{name: "plural deduplicates", list: "apps, services, apps", want: []string{"apps", "services"}},
+		{name: "wildcard mixed", list: "apps,*", errorContains: "wildcard must be used alone"},
+		{name: "empty entry", list: "apps,,services", errorContains: "empty entry"},
+		{name: "legacy list", single: "apps,services", errorContains: "use --nomad-event-namespaces"},
+		{name: "ambiguous", single: "*", list: "apps", errorContains: "set one of"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseNomadEventNamespaces(tt.single, tt.list)
+			if tt.errorContains != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.errorContains) {
+					t.Fatalf("expected error containing %q, got %v", tt.errorContains, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Fatalf("got %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestControllerRejectsMixedNomadEventNamespaceSettings(t *testing.T) {
+	t.Setenv("TUG_NOMAD_EVENT_NAMESPACE", "apps")
+	t.Setenv("TUG_NOMAD_EVENT_NAMESPACES", "")
+	if err := runController([]string{"--nomad-event-namespaces=services,worker"}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "set one of --nomad-event-namespace and --nomad-event-namespaces") {
+		t.Fatalf("expected flag and environment conflict, got %v", err)
 	}
 }

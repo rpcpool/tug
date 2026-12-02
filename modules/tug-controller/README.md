@@ -2,10 +2,26 @@
 
 This module is licensed under the Mozilla Public License 2.0. See [LICENSE](LICENSE).
 
-Registers Tug as a Nomad service, bootstraps application specs from Git, and persists status in Nomad Variables. The Nomad provider must be configured by the caller.
+The module registers one Tug controller allocation and persists application status and audit events in Nomad Variables. Keep one replica and avoid overlapping deployments. The controller keeps OIDC sessions and reconciliation locks in process memory.
 
-The job retrieves Tug's runtime Nomad token and optional OIDC client secret from Vault at task runtime. The OpenTofu configuration and job spec contain only Vault paths and policy names. Nomad clients need a Vault integration, and the referenced Vault policy must allow access to those paths. Configure a Nomad secrets engine role with a least-privilege ACL policy.
+Configure the Nomad provider in the caller. It uses the provider's `NOMAD_TOKEN` to register the job. Tug uses separate runtime credentials.
 
-The Nomad provider credential is supplied separately through the provider's `NOMAD_TOKEN` environment variable. The provider uses it to register the job and does not take it as a module input.
+## Catalog and placement
+
+Choose `bootstrap_repo` for a Git application catalog or `applications_hcl` for inline application specs. Pin a Git catalog with `bootstrap_revision` when the deployment needs a fixed revision.
+
+Set `namespace`, `datacenters`, and `node_pool` to place the job. Set `nomad_region` to select the job region and the runtime API region. The controller stores variables in its job namespace by default. Use `nomad_event_namespaces = ["apps", "services"]` to watch explicit namespaces with independent streams. You can also use `nomad_event_namespace` for a single namespace. Omit both to watch all namespaces.
+
+## Runtime credentials
+
+Set `nomad_workload_identity = true` to use the task's default Nomad Workload Identity. Attach a Nomad ACL policy to the `tug` task of the `controller` group. Scope it to the status and audit variable paths, the event namespaces, and the application resources Tug manages.
+
+With the default credential mode, Tug gets a Nomad token from the Vault Nomad secrets engine path set in `nomad_token_secret_path`. Scope the Vault role to that path and the Nomad policy to the controller's resources. Set `vault_role` for an explicit Vault JWT role. Set `vault_policies = []` to use the Nomad client's default Vault role.
+
+## HTTP and OIDC
+
+The module maps the HTTP port and registers a service with a `/readyz` check by default. To serve Tug through a proxy in the same group, set `http_listen_address = "127.0.0.1:8080"` and `http_expose = false`. Use `extra_tasks_hcl` for the proxy task and `extra_network_hcl` for additional bridge settings.
+
+For OIDC, set `oidc_issuer_url`, `oidc_base_url`, and `oidc_secret_path`. Register `/auth/callback` at the browser-facing base URL. The task reads `client_secret` from Vault at runtime. It also reads `client_id` unless supplied as `oidc_client_id`. The OIDC path needs Vault access in both Nomad credential modes. Use `oidc_allowed_groups` to restrict sign-in and `projects_hcl` to define project access.
 
 See [the example](../../examples/tofu-controller) for a complete caller configuration.

@@ -3,18 +3,42 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-job "${job_id}" {
+job ${jsonencode(job_id)} {
   datacenters = ${jsonencode(datacenters)}
-  type = "service"
+  namespace   = ${jsonencode(namespace)}
+%{ if nomad_region != null ~}
+  region      = ${jsonencode(nomad_region)}
+%{ endif ~}
+%{ if node_pool != null ~}
+  node_pool   = ${jsonencode(node_pool)}
+%{ endif ~}
+  type        = "service"
+
   group "controller" {
+    count = 1
+
+    update {
+      max_parallel = 1
+      canary       = 0
+%{ if !http_expose ~}
+      health_check = "task_states"
+%{ endif ~}
+    }
+
     network {
       mode = "bridge"
+%{ if http_expose ~}
       port "http" {
         to = ${http_port}
       }
+%{ endif ~}
+%{ if extra_network_hcl != "" ~}
+      ${indent(6, trimspace(extra_network_hcl))}
+%{ endif ~}
     }
+%{ if http_expose ~}
     service {
-      name = "${job_id}"
+      name = ${jsonencode(job_id)}
       port = "http"
       check {
         type = "http"
@@ -23,54 +47,109 @@ job "${job_id}" {
         timeout = "3s"
       }
     }
+%{ endif ~}
     task "tug" {
       driver = "docker"
+%{ if nomad_workload_identity ~}
+      identity {
+        env         = true
+        change_mode = "restart"
+      }
+%{ endif ~}
+%{ if !nomad_workload_identity || oidc_issuer_url != "" ~}
       vault {
+%{ if vault_role != null ~}
+        role = ${jsonencode(vault_role)}
+%{ else ~}
+%{ if length(vault_policies) > 0 ~}
         policies = ${jsonencode(vault_policies)}
-      }
-      config {
-        image = "${image}"
-        ports = ["http"]
-      }
-      env {
-        NOMAD_ADDR = "${nomad_address}"
-        TUG_STATE_BACKEND = "nomad-var"
-        TUG_BOOTSTRAP_REPO = "${bootstrap_repo}"
-        TUG_BOOTSTRAP_PATH = "${bootstrap_path}"
-        TUG_NOMAD_VAR_PREFIX = "tug/status"
-        TUG_LISTEN_ADDR = ":${http_port}"
-%{ if oidc_issuer_url != "" ~}
-        TUG_OIDC_ISSUER_URL = "${oidc_issuer_url}"
-        TUG_OIDC_CLIENT_ID = "${oidc_client_id}"
-        TUG_OIDC_BASE_URL = "${oidc_base_url}"
+%{ endif ~}
 %{ endif ~}
       }
+%{ endif ~}
+      config {
+        image = ${jsonencode(image)}
+%{ if http_expose ~}
+        ports = ["http"]
+%{ endif ~}
+      }
+      env {
+        NOMAD_ADDR              = ${jsonencode(nomad_address)}
+%{ if nomad_region != null ~}
+        NOMAD_REGION            = ${jsonencode(nomad_region)}
+%{ endif ~}
+        TUG_STATE_BACKEND         = "nomad-var"
+        TUG_NOMAD_VAR_PREFIX      = "tug/status"
+        TUG_NOMAD_VAR_NAMESPACE   = ${jsonencode(nomad_var_namespace)}
+%{ if length(nomad_event_namespaces) > 0 ~}
+        TUG_NOMAD_EVENT_NAMESPACES = ${jsonencode(join(",", nomad_event_namespaces))}
+%{ else ~}
+        TUG_NOMAD_EVENT_NAMESPACE = ${jsonencode(nomad_event_namespace)}
+%{ endif ~}
+        TUG_LISTEN_ADDR          = ${jsonencode(http_listen_address)}
+%{ if bootstrap_repo != "" ~}
+        TUG_BOOTSTRAP_REPO       = ${jsonencode(bootstrap_repo)}
+        TUG_BOOTSTRAP_PATH       = ${jsonencode(bootstrap_path)}
+        TUG_BOOTSTRAP_REVISION   = ${jsonencode(bootstrap_revision)}
+%{ else ~}
+        TUG_APPS_DIR = "local/applications.app.hcl"
+%{ endif ~}
+%{ if projects_hcl != "" ~}
+        TUG_PROJECTS_FILE = "local/projects.hcl"
+%{ endif ~}
+%{ if oidc_issuer_url != "" ~}
+        TUG_OIDC_ISSUER_URL = ${jsonencode(oidc_issuer_url)}
+        TUG_OIDC_BASE_URL   = ${jsonencode(oidc_base_url)}
+%{ if length(oidc_allowed_groups) > 0 ~}
+        TUG_OIDC_ALLOWED_GROUPS = ${jsonencode(join(",", oidc_allowed_groups))}
+%{ endif ~}
+%{ if oidc_client_id != "" ~}
+        TUG_OIDC_CLIENT_ID = ${jsonencode(oidc_client_id)}
+%{ endif ~}
+%{ endif ~}
+      }
+%{ if !nomad_workload_identity || oidc_issuer_url != "" ~}
       template {
         destination = "secrets/runtime.env"
         env = true
         change_mode = "restart"
+        error_on_missing_key = true
         data = <<-ENV
-        {{ with secret "${nomad_token_path}" }}NOMAD_TOKEN={{ .Data.secret_id }}{{ end }}
+%{ if !nomad_workload_identity ~}
+        {{ with secret ${jsonencode(nomad_token_path)} }}NOMAD_TOKEN={{ .Data.secret_id }}{{ end }}
+%{ endif ~}
 %{ if oidc_issuer_url != "" ~}
-        {{ with secret "${oidc_secret_path}" }}TUG_OIDC_CLIENT_SECRET={{ .Data.data.client_secret }}{{ end }}
+        {{ with secret ${jsonencode(oidc_secret_path)} }}
+%{ if oidc_client_id == "" ~}
+        TUG_OIDC_CLIENT_ID={{ .Data.data.client_id | toJSON }}
+%{ endif ~}
+        TUG_OIDC_CLIENT_SECRET={{ .Data.data.client_secret | toJSON }}
+        {{ end }}
 %{ endif ~}
         ENV
       }
+%{ endif ~}
+%{ if applications_hcl != "" ~}
+      # Decode inline HCL as data so Tug receives its own template expressions.
+      template {
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(applications_hcl)))}
+        destination = "local/applications.app.hcl"
+      }
+%{ endif ~}
 %{ if projects_hcl != "" ~}
       template {
-        data = <<-POLICY
-${indent(10, projects_hcl)}
-        POLICY
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(projects_hcl)))}
         destination = "local/projects.hcl"
-      }
-      env {
-        TUG_PROJECTS_FILE = "local/projects.hcl"
       }
 %{ endif ~}
       resources {
-        cpu = ${cpu}
+        cpu    = ${cpu}
         memory = ${memory_mb}
       }
     }
+%{ if extra_tasks_hcl != "" ~}
+
+    ${indent(4, trimspace(extra_tasks_hcl))}
+%{ endif ~}
   }
 }

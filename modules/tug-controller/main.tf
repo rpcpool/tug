@@ -13,23 +13,59 @@ terraform {
   }
 }
 
+locals {
+  nomad_event_namespaces = [for namespace in var.nomad_event_namespaces : try(trimspace(namespace), "")]
+}
+
 resource "nomad_job" "tug" {
   jobspec = templatefile("${path.module}/job.nomad.hcl.tftpl", {
-    job_id           = var.job_id
-    datacenters      = var.datacenters
-    http_port        = var.http_port
-    image            = var.image
-    nomad_address    = var.nomad_address
-    vault_policies   = var.vault_policies
-    nomad_token_path = var.nomad_token_secret_path
-    bootstrap_repo   = var.bootstrap_repo
-    bootstrap_path   = var.bootstrap_path
-    oidc_issuer_url  = var.oidc_issuer_url
-    oidc_client_id   = var.oidc_client_id
-    oidc_secret_path = var.oidc_secret_path
-    oidc_base_url    = var.oidc_base_url
-    projects_hcl     = var.projects_hcl
-    cpu              = var.cpu
-    memory_mb        = var.memory_mb
+    job_id                  = var.job_id
+    namespace               = var.namespace
+    datacenters             = var.datacenters
+    node_pool               = var.node_pool
+    http_expose             = var.http_expose
+    http_listen_address     = coalesce(var.http_listen_address, ":${var.http_port}")
+    extra_network_hcl       = var.extra_network_hcl
+    extra_tasks_hcl         = var.extra_tasks_hcl
+    http_port               = var.http_port
+    image                   = var.image
+    nomad_address           = var.nomad_address
+    nomad_region            = var.nomad_region
+    nomad_var_namespace     = coalesce(var.nomad_var_namespace, var.namespace)
+    nomad_workload_identity = var.nomad_workload_identity
+    nomad_event_namespace   = coalesce(trimspace(var.nomad_event_namespace), "*")
+    nomad_event_namespaces  = local.nomad_event_namespaces
+    vault_policies          = var.vault_policies
+    vault_role              = var.vault_role
+    nomad_token_path        = var.nomad_token_secret_path
+    bootstrap_repo          = var.bootstrap_repo
+    applications_hcl        = var.applications_hcl
+    bootstrap_path          = var.bootstrap_path
+    bootstrap_revision      = var.bootstrap_revision
+    oidc_issuer_url         = var.oidc_issuer_url
+    oidc_client_id          = var.oidc_client_id
+    oidc_allowed_groups     = var.oidc_allowed_groups
+    oidc_secret_path        = var.oidc_secret_path
+    oidc_base_url           = var.oidc_base_url
+    projects_hcl            = var.projects_hcl
+    cpu                     = var.cpu
+    memory_mb               = var.memory_mb
   })
+
+  lifecycle {
+    precondition {
+      condition     = (var.bootstrap_repo != "") != (var.applications_hcl != "")
+      error_message = "Set exactly one of bootstrap_repo and applications_hcl."
+    }
+
+    precondition {
+      condition     = trimspace(var.nomad_event_namespace) == "" || length(local.nomad_event_namespaces) == 0
+      error_message = "Set only one of nomad_event_namespace and nomad_event_namespaces."
+    }
+
+    precondition {
+      condition     = !contains(local.nomad_event_namespaces, "*") || length(toset(local.nomad_event_namespaces)) == 1
+      error_message = "The Nomad event namespace wildcard must be used alone."
+    }
+  }
 }

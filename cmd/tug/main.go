@@ -142,6 +142,39 @@ func (g *GitAppProvider) GetApplication(ctx context.Context, namespace, name str
 	return nil, nil
 }
 
+func parseNomadEventNamespaces(single, list string) ([]string, error) {
+	single = strings.TrimSpace(single)
+	if single != "" && list != "" {
+		return nil, errors.New("set one of --nomad-event-namespace and --nomad-event-namespaces")
+	}
+	if list == "" {
+		if single == "" {
+			return []string{"*"}, nil
+		}
+		if strings.Contains(single, ",") {
+			return nil, errors.New("use --nomad-event-namespaces for a list")
+		}
+		list = single
+	}
+
+	var namespaces []string
+	seen := make(map[string]bool)
+	for _, value := range strings.Split(list, ",") {
+		namespace := strings.TrimSpace(value)
+		if namespace == "" {
+			return nil, errors.New("Nomad event namespaces cannot contain an empty entry")
+		}
+		if !seen[namespace] {
+			namespaces = append(namespaces, namespace)
+			seen[namespace] = true
+		}
+	}
+	if seen["*"] && len(namespaces) != 1 {
+		return nil, errors.New("the Nomad event namespace wildcard must be used alone")
+	}
+	return namespaces, nil
+}
+
 func runController(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("tug controller", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -170,6 +203,8 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	nomadVarNS := fs.String("nomad-var-namespace", envOr("TUG_NOMAD_VAR_NAMESPACE", "default"), "Nomad namespace for nomad-var status pointers")
 	nomadVarPrefix := fs.String("nomad-var-prefix", envOr("TUG_NOMAD_VAR_PREFIX", "tug/status"), "Nomad variable path prefix for status pointers")
 	nomadAuditPrefix := fs.String("nomad-audit-prefix", envOr("TUG_NOMAD_AUDIT_PREFIX", "tug/audit"), "Nomad variable path prefix for append-only audit events")
+	nomadEventNamespace := fs.String("nomad-event-namespace", os.Getenv("TUG_NOMAD_EVENT_NAMESPACE"), "Single namespace to watch for Nomad events")
+	nomadEventNamespaces := fs.String("nomad-event-namespaces", os.Getenv("TUG_NOMAD_EVENT_NAMESPACES"), "Comma-separated event namespaces (default: all namespaces)")
 	workers := fs.Int("workers", 2, "Number of concurrent reconciliation workers")
 	resyncInterval := fs.Duration("resync-interval", 1*time.Minute, "Periodic full resync interval")
 	listenAddr := fs.String("listen-addr", envOr("TUG_LISTEN_ADDR", ":8080"), "HTTP listen address for /healthz, /readyz, /api/v1/applications, and /api/v1/webhooks/git")
@@ -177,6 +212,10 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	webhookSecret := fs.String("webhook-secret", envOr("TUG_WEBHOOK_SECRET", ""), "Optional shared secret for verifying Git push webhook signatures/tokens")
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	eventNamespaces, err := parseNomadEventNamespaces(*nomadEventNamespace, *nomadEventNamespaces)
+	if err != nil {
 		return err
 	}
 	if *auditBackend == "" {
@@ -274,19 +313,24 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	gitPollerSrc := git.NewPollerSource(fetcher, appProvider.ListApplications, 10*time.Second)
 	gitPollerSrc.Logger = logger
 
-	// 3. NomadEventSource watching live Nomad events for self-healing & health updates
-	nomadEventSrc := operator.NewNomadEventSource(mgr.Client(), nil, appRec.NomadEventMapper())
-	nomadEventSrc.Logger = logger
-
-	// 4. WebhookSource receiving Git push webhooks for immediate reconciliation
-	var webhookSrc *webhook.WebhookSource
 	controllerBuilder := operator.NewControllerBuilder(mgr).
 		Named("application-controller").
 		For(reconciler.KindApplication).
 		Watches(periodicSrc).
 		Watches(gitPollerSrc).
-		Watches(nomadEventSrc).
 		WithConcurrency(*workers)
+
+	// 3. Watch Nomad events with a separate cursor for each namespace.
+	eventMapper := appRec.NomadEventMapper()
+	for _, namespace := range eventNamespaces {
+		source := operator.NewNomadEventSource(mgr.Client(), nil, eventMapper)
+		source.Namespace = namespace
+		source.Logger = logger.With("namespace", namespace)
+		controllerBuilder.Watches(source)
+	}
+
+	// 4. WebhookSource receiving Git push webhooks for immediate reconciliation
+	var webhookSrc *webhook.WebhookSource
 	if !projects.Configured() || *webhookSecret != "" {
 		webhookSrc = webhook.NewWebhookSource(func(ctx context.Context) ([]spec.Application, error) {
 			apps, err := appProvider.ListApplications(ctx)
