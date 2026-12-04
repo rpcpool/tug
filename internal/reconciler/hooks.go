@@ -38,7 +38,8 @@ func (r *ApplicationReconciler) runHooks(ctx context.Context, app spec.Applicati
 			}
 			return fmt.Errorf("%s hook %q failed", phase, name)
 		}
-		backend, ok := r.Nomad.Jobs.(jobRolloutReader)
+		jobs := r.Nomad.jobsForRegion(app.Destination.Region)
+		backend, ok := jobs.(jobRolloutReader)
 		if !ok {
 			return fmt.Errorf("Nomad job allocation reads are required for deploy hooks")
 		}
@@ -47,7 +48,7 @@ func (r *ApplicationReconciler) runHooks(ctx context.Context, app spec.Applicati
 		job.Meta = stampOwnershipMeta(job.Meta, app, report.Revision)
 		q := (&api.QueryOptions{Namespace: *job.Namespace, Region: app.Destination.Region}).WithContext(ctx)
 		w := (&api.WriteOptions{Namespace: *job.Namespace, Region: app.Destination.Region}).WithContext(ctx)
-		live, _, err := r.Nomad.Jobs.Info(id, q)
+		live, _, err := jobs.Info(id, q)
 		if err != nil && !isNotFoundErr(err) {
 			return err
 		}
@@ -58,7 +59,7 @@ func (r *ApplicationReconciler) runHooks(ctx context.Context, app spec.Applicati
 				status.State = "Failed"
 			} else {
 				if r.jobChecksRequired(app) {
-					plan, _, err := r.Nomad.Jobs.Plan(job, true, w)
+					plan, _, err := jobs.Plan(job, true, w)
 					if err != nil {
 						return fmt.Errorf("Nomad job plan unavailable for %s hook %q", phase, name)
 					}

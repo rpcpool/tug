@@ -201,6 +201,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	consulPrefix := fs.String("consul-prefix", envOr("TUG_CONSUL_PREFIX", "tug/status"), "Consul KV prefix for status storage")
 	consulAuditPrefix := fs.String("consul-audit-prefix", envOr("TUG_CONSUL_AUDIT_PREFIX", "tug/audit"), "Consul KV prefix for append-only audit events")
 	nomadAddr := fs.String("nomad-addr", envOr("NOMAD_ADDR", "http://127.0.0.1:4646"), "Nomad HTTP API address")
+	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad job operations")
 	nomadVarNS := fs.String("nomad-var-namespace", envOr("TUG_NOMAD_VAR_NAMESPACE", "default"), "Nomad namespace for nomad-var status pointers")
 	nomadVarPrefix := fs.String("nomad-var-prefix", envOr("TUG_NOMAD_VAR_PREFIX", "tug/status"), "Nomad variable path prefix for status pointers")
 	nomadAuditPrefix := fs.String("nomad-audit-prefix", envOr("TUG_NOMAD_AUDIT_PREFIX", "tug/audit"), "Nomad variable path prefix for append-only audit events")
@@ -287,10 +288,14 @@ func runController(args []string, stdout, stderr io.Writer) error {
 		appProvider = &reconciler.DirectoryAppProvider{Dir: *appsDir, GeneratorFetcher: generator}
 	}
 
+	backend, err := newJobBackend(mgr.Client(), nomadCfg.Region, *jobRegions)
+	if err != nil {
+		return err
+	}
 	appRec := reconciler.NewApplicationReconciler(
 		appProvider,
 		fetcher,
-		reconciler.NewNomadBackend(mgr.Client()),
+		backend,
 		stStore,
 		logger,
 	)
@@ -538,6 +543,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 
 	appPath := fs.String("app", "", "Path to Application spec file or directory")
 	nomadAddr := fs.String("nomad-addr", envOr("NOMAD_ADDR", "http://127.0.0.1:4646"), "Nomad HTTP API address")
+	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad job operations")
 	cacheDir := fs.String("cache-dir", envOr("TUG_CACHE_DIR", ""), "Local directory for Git worktree cache")
 	exitCode := fs.Bool("exit-code", false, "Return non-zero error when Application is OutOfSync")
 
@@ -570,10 +576,14 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	backend, err := newJobBackend(client, nomadCfg.Region, *jobRegions)
+	if err != nil {
+		return err
+	}
 	rec := reconciler.NewApplicationReconciler(
 		reconciler.NewStaticAppProvider(apps...),
 		fetcher,
-		reconciler.NewNomadBackend(client),
+		backend,
 		store.NewMemoryStore(),
 		nil,
 	)

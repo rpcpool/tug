@@ -72,7 +72,7 @@ job ${jsonencode(job_id)} {
         change_mode = "restart"
       }
 %{ endif ~}
-%{ if !nomad_workload_identity || oidc_issuer_url != "" ~}
+%{ if !nomad_workload_identity || oidc_issuer_url != "" || length(nomad_job_regions) > 0 ~}
       vault {
 %{ if vault_role != null ~}
         role = ${jsonencode(vault_role)}
@@ -97,6 +97,15 @@ job ${jsonencode(job_id)} {
         TUG_STATE_BACKEND         = "nomad-var"
         TUG_NOMAD_VAR_PREFIX      = "tug/status"
         TUG_NOMAD_VAR_NAMESPACE   = ${jsonencode(nomad_var_namespace)}
+%{ if length(nomad_job_regions) > 0 ~}
+        TUG_NOMAD_JOB_REGIONS = ${jsonencode(jsonencode({
+  for region, config in nomad_job_regions : region => {
+    address    = config.address
+    namespace  = config.namespace
+    token_file = "/secrets/nomad-region-${region}.token"
+  }
+}))}
+%{ endif ~}
 %{ if length(nomad_event_namespaces) > 0 ~}
         TUG_NOMAD_EVENT_NAMESPACES = ${jsonencode(join(",", nomad_event_namespaces))}
 %{ else ~}
@@ -127,6 +136,19 @@ job ${jsonencode(job_id)} {
 %{ endif ~}
 %{ endif ~}
       }
+%{ for region, config in nomad_job_regions ~}
+      template {
+        destination          = "secrets/nomad-region-${region}.token"
+        perms                = "0400"
+        uid                  = 65532
+        gid                  = 65532
+        change_mode          = "restart"
+        error_on_missing_key = true
+        data                 = <<-TOKEN
+        {{ with secret ${jsonencode(config.credential_secret_path)} }}{{ .Data.secret_id }}{{ end }}
+        TOKEN
+      }
+%{ endfor ~}
 %{ if !nomad_workload_identity || oidc_issuer_url != "" ~}
       template {
         destination = "secrets/runtime.env"

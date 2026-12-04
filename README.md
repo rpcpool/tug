@@ -35,7 +35,21 @@ An ApplicationSet renders one Application for each set of parameters a generator
 
 ### Regional deployments
 
-A RegionalDeployment repeats one Application across Nomad regions reachable through the same API endpoint. Each region can override the destination namespace and HCL variables. Use rollout groups to promote from canary to production. See the [regional rollout example](examples/operations/regional.regional.hcl).
+A RegionalDeployment repeats one Application across Nomad regions. Each region can override the destination namespace and HCL variables. Use rollout groups to promote from canary to production. See the [regional rollout example](examples/operations/regional.regional.hcl).
+
+By default Tug sends job requests through its configured Nomad endpoint. To give another region its own endpoint and job token, set `NOMAD_REGION` to the default endpoint's region and configure `TUG_NOMAD_JOB_REGIONS` with a JSON object keyed by additional region. The `--nomad-job-regions` flag also accepts this object for `tug controller` and `tug diff`.
+
+```json
+{
+  "west": {
+    "address": "https://nomad-west.example.com:4646",
+    "namespace": "workloads",
+    "token_file": "/run/secrets/west-nomad-token"
+  }
+}
+```
+
+The additional client uses its token file for job operations. Its `namespace` selects the ACL scope for parsing HCL. Reads and writes use the job's destination namespace. The controller polls all applications every minute by default, including additional regions. Nomad event streams, controller state, and audit storage use the default client.
 
 ## Manifests
 

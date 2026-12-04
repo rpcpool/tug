@@ -136,13 +136,14 @@ type jobRolloutReader interface {
 }
 
 func (r *ApplicationReconciler) waveJobHealth(ctx context.Context, app spec.Application, entry DiffEntry) (store.HealthStatusCode, error) {
-	if entry.Drifted || r.Nomad.Jobs == nil {
+	jobs := r.Nomad.jobsForRegion(app.Destination.Region)
+	if entry.Drifted || jobs == nil {
 		// Recheck on the next pass, when Nomad has had time to process the
 		// evaluation. A rolling job can still report running right after registration.
 		return store.HealthStatusProgressing, nil
 	}
 	q := (&api.QueryOptions{Namespace: entry.Resource.Namespace, Region: app.Destination.Region}).WithContext(ctx)
-	job, _, err := r.Nomad.Jobs.Info(entry.Resource.Name, q)
+	job, _, err := jobs.Info(entry.Resource.Name, q)
 	if err != nil {
 		return store.HealthStatusUnknown, err
 	}
@@ -154,7 +155,7 @@ func (r *ApplicationReconciler) waveJobHealth(ctx context.Context, app spec.Appl
 		// These jobs are registered definitions. They have no ongoing rollout.
 		return store.HealthStatusHealthy, nil
 	}
-	reader, ok := r.Nomad.Jobs.(jobRolloutReader)
+	reader, ok := jobs.(jobRolloutReader)
 	if !ok {
 		return health, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/nomad/api"
@@ -18,6 +19,12 @@ import (
 )
 
 func TestRegionalDeploymentRegistersRenderedJobsInEachRegion(t *testing.T) {
+	t.Run("shared client", func(t *testing.T) { testRegionalDeployment(t, false) })
+	t.Run("separate job client", func(t *testing.T) { testRegionalDeployment(t, true) })
+}
+
+func testRegionalDeployment(t *testing.T, separate bool) {
+	t.Helper()
 	dir := t.TempDir()
 	job := `job "guestbook" {
   region = "global"
@@ -57,38 +64,61 @@ regional_deployments:
 	}
 
 	registrations := make(chan *api.Job, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/job/guestbook/plan":
-			_, _ = w.Write([]byte(`{"Diff":{"Type":"Added"}}`))
-		case "/v1/job/guestbook":
-			http.NotFound(w, r)
-		case "/v1/jobs":
-			var request api.JobRegisterRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
+	newServer := func(token string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			want := "shared-client"
+			if separate && r.URL.Query().Get("region") == "us-east" {
+				want = "regional-client"
+			}
+			if token != want || r.Header.Get("X-Nomad-Token") != want {
+				t.Errorf("request %s %s reached the wrong regional client", r.Method, r.URL)
+				http.Error(w, "wrong client", http.StatusForbidden)
 				return
 			}
-			if request.Job == nil || request.Job.Region == nil || *request.Job.Region != r.URL.Query().Get("region") {
-				t.Error("register request and job disagree on region")
-				w.WriteHeader(http.StatusBadRequest)
-				return
+			switch r.URL.Path {
+			case "/v1/job/guestbook/plan":
+				_, _ = w.Write([]byte(`{"Diff":{"Type":"Added"}}`))
+			case "/v1/job/guestbook":
+				http.NotFound(w, r)
+			case "/v1/jobs":
+				var request api.JobRegisterRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if request.Job == nil || request.Job.Region == nil || *request.Job.Region != r.URL.Query().Get("region") {
+					t.Error("register request and job disagree on region")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if !request.EnforceIndex || request.JobModifyIndex != 0 {
+					t.Error("expected a create-only registration")
+				}
+				registrations <- request.Job
+				_, _ = w.Write([]byte(`{"EvalID":"registered"}`))
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
 			}
-			registrations <- request.Job
-			_, _ = w.Write([]byte(`{"EvalID":"registered"}`))
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL)
-			http.NotFound(w, r)
+		}))
+	}
+	newClient := func(token string) *api.Client {
+		t.Helper()
+		server := newServer(token)
+		t.Cleanup(server.Close)
+		client, err := api.NewClient(&api.Config{Address: server.URL, SecretID: token})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer server.Close()
-
-	cfg := api.DefaultConfig()
-	cfg.Address = server.URL
-	client, err := api.NewClient(cfg)
-	if err != nil {
-		t.Fatal(err)
+		return client
+	}
+	backend := reconciler.NewNomadBackend(newClient("shared-client"))
+	if separate {
+		backend.DefaultJobRegion = "eu-west"
+		backend.JobRegions = map[string]reconciler.NomadJobsAPI{
+			"us-east": newClient("regional-client").Jobs(),
+		}
 	}
 	fetcher, err := git.NewCLIFetcher(t.TempDir())
 	if err != nil {
@@ -96,7 +126,7 @@ regional_deployments:
 	}
 	controller := reconciler.NewApplicationReconciler(
 		reconciler.NewStaticAppProvider(apps...), fetcher,
-		reconciler.NewNomadBackend(client), store.NewMemoryStore(), nil,
+		backend, store.NewMemoryStore(), nil,
 	)
 	for _, app := range apps {
 		_, err := controller.Reconcile(context.Background(), operator.Request{
@@ -104,6 +134,13 @@ regional_deployments:
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+	if separate {
+		missing := apps[0]
+		missing.Destination.Region = "unconfigured"
+		if _, err := controller.Plan(t.Context(), missing); err == nil || !strings.Contains(err.Error(), "no Nomad job client") {
+			t.Fatalf("expected the unconfigured destination to fail closed, got %v", err)
 		}
 	}
 	close(registrations)

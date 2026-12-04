@@ -77,11 +77,23 @@ type NomadVariablesAPI interface {
 
 // NomadBackend bundles the Nomad API sub-clients required by ApplicationReconciler.
 type NomadBackend struct {
-	Jobs       NomadJobsAPI
-	Namespaces NomadNamespacesAPI
-	Quotas     NomadQuotasAPI
-	Volumes    NomadVolumesAPI
-	Variables  NomadVariablesAPI
+	Jobs             NomadJobsAPI
+	JobRegions       map[string]NomadJobsAPI
+	DefaultJobRegion string
+	Namespaces       NomadNamespacesAPI
+	Quotas           NomadQuotasAPI
+	Volumes          NomadVolumesAPI
+	Variables        NomadVariablesAPI
+}
+
+func (n NomadBackend) jobsForRegion(region string) NomadJobsAPI {
+	if jobs := n.JobRegions[region]; jobs != nil {
+		return jobs
+	}
+	if len(n.JobRegions) > 0 && region != "" && region != n.DefaultJobRegion {
+		return nil
+	}
+	return n.Jobs
 }
 
 // NewNomadBackend constructs a NomadBackend from a standard Nomad *api.Client.
@@ -551,6 +563,17 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 	if err := r.Projects.ValidateApplication(app); err != nil {
 		return nil, err
 	}
+	jobs := r.Nomad.jobsForRegion(app.Destination.Region)
+	region := app.Destination.Region
+	regionalClients := len(r.Nomad.JobRegions) > 0
+	if regionalClients {
+		if jobs == nil {
+			return nil, fmt.Errorf("no Nomad job client for region %q", region)
+		}
+		if region == "" {
+			region = r.Nomad.DefaultJobRegion
+		}
+	}
 	if options.dryRun && r.Projects.Configured() && r.Store != nil {
 		status, err := r.Store.GetStatus(ctx, app.Namespace, app.Name)
 		if err != nil {
@@ -578,18 +601,18 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 	}
 
 	var fallbackParser manifest.JobHCLParser
-	if r.Nomad.Jobs != nil {
-		fallbackParser = r.Nomad.Jobs.ParseHCL
+	if jobs != nil {
+		fallbackParser = jobs.ParseHCL
 	}
 	var variableParser func(*api.JobsParseRequest) (*api.Job, error)
-	if jobs, ok := r.Nomad.Jobs.(interface {
+	if jobs, ok := jobs.(interface {
 		ParseHCLOpts(*api.JobsParseRequest) (*api.Job, error)
 	}); ok {
 		variableParser = jobs.ParseHCLOpts
 	}
 	bundle, err := manifest.LoadDir(checkout.ManifestDir, manifest.LoaderOptions{
 		DefaultNamespace:       app.Destination.Namespace,
-		DefaultRegion:          app.Destination.Region,
+		DefaultRegion:          region,
 		JobParser:              fallbackParser,
 		JobParserWithVariables: variableParser,
 		Variables:              app.Source.Variables,
@@ -604,11 +627,11 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 			return nil, err
 		}
 	}
-	checkRegion := r.Projects.Configured() || app.RegionalDeployment != ""
+	checkRegion := r.Projects.Configured() || app.RegionalDeployment != "" || regionalClients
 	if checkRegion || r.JobPolicy != nil {
 		for _, manifest := range bundle.Jobs {
 			job := manifest.Job
-			if job.IsMultiregion() || (checkRegion && job.Region != nil && *job.Region != "" && *job.Region != app.Destination.Region) {
+			if job.IsMultiregion() || (checkRegion && job.Region != nil && *job.Region != "" && *job.Region != region) {
 				return nil, fmt.Errorf("job %s must use the authorized application region", *job.ID)
 			}
 		}
@@ -654,6 +677,9 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		return report, fmt.Errorf("application %s changes region from %q to %q with resources still managed", app.KeyName(), prevStatus.DestinationRegion, app.Destination.Region)
 	}
 	for _, hook := range bundle.Hooks {
+		if regionalClients && (hook.Job.IsMultiregion() || (hook.Job.Region != nil && *hook.Job.Region != "" && *hook.Job.Region != region)) {
+			return report, fmt.Errorf("hook %s must use the authorized application region", *hook.Job.ID)
+		}
 		if err := r.validateResource(app, store.ResourceRef{Kind: store.ResourceKindJob, Namespace: *hook.Job.Namespace, Name: *hook.Job.ID}); err != nil {
 			return report, err
 		}
@@ -800,13 +826,14 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 		Health:    store.HealthStatusHealthy,
 	}
 
-	if r.Nomad.Jobs == nil {
+	jobs := r.Nomad.jobsForRegion(app.Destination.Region)
+	if jobs == nil {
 		return DiffEntry{Resource: ref, Details: "nomad jobs client not configured"}, nil
 	}
 
 	wOpts := (&api.WriteOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
 	qOpts := (&api.QueryOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
-	liveJob, _, infoErr := r.Nomad.Jobs.Info(jobID, qOpts)
+	liveJob, _, infoErr := jobs.Info(jobID, qOpts)
 	if infoErr != nil && !isNotFoundErr(infoErr) {
 		return DiffEntry{}, fmt.Errorf("query job %s/%s: %w", ns, jobID, infoErr)
 	}
@@ -823,7 +850,7 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 		owned = ownership.owned
 	}
 
-	planResp, _, err := r.Nomad.Jobs.Plan(desired, true, wOpts)
+	planResp, _, err := jobs.Plan(desired, true, wOpts)
 	if err != nil {
 		if r.jobChecksRequired(app) {
 			ref.Sync, ref.Health = store.SyncStatusOutOfSync, store.HealthStatusUnknown
@@ -1258,10 +1285,11 @@ func (r *ApplicationReconciler) pruneResource(ctx context.Context, app spec.Appl
 	var err error
 	switch ref.Kind {
 	case store.ResourceKindJob:
-		if r.Nomad.Jobs == nil {
+		jobs := r.Nomad.jobsForRegion(app.Destination.Region)
+		if jobs == nil {
 			return fmt.Errorf("Nomad jobs client is required")
 		}
-		live, _, readErr := r.Nomad.Jobs.Info(ref.Name, q)
+		live, _, readErr := jobs.Info(ref.Name, q)
 		var index uint64
 		var meta map[string]string
 		if live != nil {
@@ -1271,7 +1299,7 @@ func (r *ApplicationReconciler) pruneResource(ctx context.Context, app spec.Appl
 		if err != nil || !ok {
 			return err
 		}
-		_, _, err = r.Nomad.Jobs.Deregister(ref.Name, false, w)
+		_, _, err = jobs.Deregister(ref.Name, false, w)
 		if err != nil && !isNotFoundErr(err) {
 			return err
 		}

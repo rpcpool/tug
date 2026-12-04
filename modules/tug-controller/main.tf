@@ -35,6 +35,7 @@ resource "nomad_job" "tug" {
     nomad_workload_identity = var.nomad_workload_identity
     nomad_event_namespace   = coalesce(trimspace(var.nomad_event_namespace), "*")
     nomad_event_namespaces  = local.nomad_event_namespaces
+    nomad_job_regions       = var.nomad_job_regions
     vault_policies          = var.vault_policies
     vault_role              = var.vault_role
     nomad_token_path        = var.nomad_token_secret_path
