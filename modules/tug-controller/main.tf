@@ -42,6 +42,7 @@ resource "nomad_job" "tug" {
     applications_hcl        = var.applications_hcl
     bootstrap_path          = var.bootstrap_path
     bootstrap_revision      = var.bootstrap_revision
+    git_ssh                 = var.git_ssh
     oidc_issuer_url         = var.oidc_issuer_url
     oidc_client_id          = var.oidc_client_id
     oidc_allowed_groups     = var.oidc_allowed_groups

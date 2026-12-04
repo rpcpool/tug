@@ -42,6 +42,25 @@ variable "bootstrap_revision" {
   default     = "HEAD"
   description = "Git revision containing Tug app specs. A full commit ID pins the bootstrap catalog."
 }
+
+variable "git_ssh" {
+  type = object({
+    key_secret_path = string
+    known_hosts     = string
+    uid             = optional(number, 65532)
+  })
+  default     = null
+  description = "Optional SSH deploy key secret path, pinned host keys, and container user ID."
+
+  validation {
+    condition = var.git_ssh == null ? true : (
+      try(trimspace(var.git_ssh.key_secret_path) != "", false) &&
+      try(trimspace(var.git_ssh.known_hosts) != "", false) &&
+      var.git_ssh.uid >= 0 && floor(var.git_ssh.uid) == var.git_ssh.uid
+    )
+    error_message = "Set a nonempty key_secret_path and known_hosts, and a nonnegative integer uid."
+  }
+}
 variable "nomad_address" {
   type        = string
   description = "Nomad API address reachable from Tug."
