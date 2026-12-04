@@ -120,7 +120,7 @@ regional_deployments:
 			"us-east": newClient("regional-client").Jobs(),
 		}
 	}
-	fetcher, err := git.NewCLIFetcher(t.TempDir())
+	fetcher, err := git.NewRepositoryFetcher(t.TempDir(), git.SSHConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

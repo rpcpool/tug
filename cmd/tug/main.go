@@ -263,7 +263,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fetcher, err := git.NewCLIFetcher(*cacheDir)
+	fetcher, err := newGitFetcher(*cacheDir)
 	if err != nil {
 		return err
 	}
@@ -438,6 +438,14 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	return mgr.Start(ctx)
 }
 
+func newGitFetcher(cacheDir string) (*git.RepositoryFetcher, error) {
+	return git.NewRepositoryFetcher(cacheDir, git.SSHConfig{
+		RepositoryURL:  os.Getenv("TUG_GIT_SSH_REPO"),
+		KeyFile:        os.Getenv("TUG_GIT_SSH_KEY_FILE"),
+		KnownHostsFile: os.Getenv("TUG_GIT_SSH_KNOWN_HOSTS_FILE"),
+	})
+}
+
 func configureOIDC(ctx context.Context, requestGroups bool) (*webui.OIDC, error) {
 	cfg := webui.OIDCConfig{
 		IssuerURL:     os.Getenv("TUG_OIDC_ISSUER_URL"),
@@ -552,7 +560,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	}
 
 	ctx := context.Background()
-	fetcher, err := git.NewCLIFetcher(*cacheDir)
+	fetcher, err := newGitFetcher(*cacheDir)
 	if err != nil {
 		return err
 	}

@@ -3,55 +3,62 @@ package git_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/rpcpool/triton/internal/git"
 	"github.com/rpcpool/triton/internal/operator"
 	"github.com/rpcpool/triton/internal/spec"
 )
 
-func runGitTest(t *testing.T, dir string, args ...string) string {
+func commitFile(t *testing.T, worktree *gogit.Worktree, contents string) plumbing.Hash {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Test",
-		"GIT_AUTHOR_EMAIL=test@example.org",
-		"GIT_COMMITTER_NAME=Test",
-		"GIT_COMMITTER_EMAIL=test@example.org",
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+	if err := worktree.Filesystem.MkdirAll("deploy", 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(out))
+	if err := os.WriteFile(filepath.Join(worktree.Filesystem.Root(), "deploy/app.nomad.hcl"), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worktree.Add("deploy/app.nomad.hcl"); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := worktree.Commit("update manifest", &gogit.CommitOptions{Author: testGitAuthor()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }
 
-func TestCLIFetcherAndPollerSource(t *testing.T) {
+func testGitAuthor() *object.Signature {
+	return &object.Signature{Name: "Test", Email: "test@example.org", When: time.Now()}
+}
+
+func TestRepositoryFetcherAndPollerSource(t *testing.T) {
 	ctx := context.Background()
 	originDir := t.TempDir()
 	cacheDir := t.TempDir()
+	t.Setenv("PATH", "")
 
-	runGitTest(t, originDir, "init")
-	manifestsSubdir := filepath.Join(originDir, "deploy")
-	if err := os.MkdirAll(manifestsSubdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(manifestsSubdir, "app.nomad.hcl"), []byte(`job "demo" {}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, originDir, "add", ".")
-	runGitTest(t, originDir, "commit", "-m", "initial commit")
-	sha1 := runGitTest(t, originDir, "rev-parse", "HEAD")
-
-	fetcher, err := git.NewCLIFetcher(cacheDir)
+	origin, err := gogit.PlainInit(originDir, false)
 	if err != nil {
-		t.Fatalf("NewCLIFetcher: %v", err)
+		t.Fatal(err)
+	}
+	worktree, err := origin.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha1 := commitFile(t, worktree, `job "demo" {}`).String()
+
+	fetcher, err := git.NewRepositoryFetcher(cacheDir, git.SSHConfig{})
+	if err != nil {
+		t.Fatalf("NewRepositoryFetcher: %v", err)
 	}
 
 	src := spec.Source{
@@ -71,12 +78,7 @@ func TestCLIFetcherAndPollerSource(t *testing.T) {
 	}
 
 	// Commit a change in origin and verify Fetch picks up the new commit SHA.
-	if err := os.WriteFile(filepath.Join(manifestsSubdir, "app.nomad.hcl"), []byte(`job "demo" { region = "global" }`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, originDir, "add", ".")
-	runGitTest(t, originDir, "commit", "-m", "second commit")
-	sha2 := runGitTest(t, originDir, "rev-parse", "HEAD")
+	sha2 := commitFile(t, worktree, `job "demo" { region = "global" }`).String()
 
 	// While a reader has the first checkout, another fetch cannot modify
 	// its manifests, and can cancel waiting for the checkout.
@@ -124,4 +126,90 @@ func TestCLIFetcherAndPollerSource(t *testing.T) {
 		t.Fatalf("expected PollerSource to enqueue demo-app, got %+v", key)
 	}
 	q.Done(key)
+}
+
+func TestRepositoryFetcherBareRefsAndLocalDirectory(t *testing.T) {
+	t.Setenv("PATH", "")
+	ctx := t.Context()
+	root := t.TempDir()
+	repo, err := gogit.PlainInit(filepath.Join(root, "source"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := commitFile(t, worktree, "first")
+	second := commitFile(t, worktree, "second")
+	tag, err := repo.CreateTag("release", first, &gogit.CreateTagOptions{Tagger: testGitAuthor(), Message: "release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateTag("nested", tag.Hash(), &gogit.CreateTagOptions{Tagger: testGitAuthor(), Message: "nested"}); err != nil {
+		t.Fatal(err)
+	}
+	bareDir := filepath.Join(root, "bare repo.git")
+	bare, err := gogit.PlainCloneContext(ctx, bareDir, true, &gogit.CloneOptions{URL: worktree.Filesystem.Root()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := plumbing.NewBranchReferenceName("next")
+	if err := bare.Storer.SetReference(plumbing.NewHashReference(branch, first)); err != nil {
+		t.Fatal(err)
+	}
+	fetcher, err := git.NewRepositoryFetcher(t.TempDir(), git.SSHConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareURL := (&url.URL{Scheme: "file", Path: bareDir}).String()
+	fetch := func(url, rev, path string) (*git.CheckoutResult, error) {
+		return fetcher.Fetch(ctx, spec.Source{RepoURL: url, TargetRevision: rev, Path: path})
+	}
+	check := func(url, rev, path, want string) {
+		t.Helper()
+		result, err := fetch(url, rev, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Release()
+		if result.Revision != want {
+			t.Fatalf("revision %q: got %s, want %s", rev, result.Revision, want)
+		}
+	}
+	check(bareURL, "HEAD", "deploy", second.String())
+	check(bareURL, "nested", "deploy", first.String())
+	check(bareURL, "next", "deploy", first.String())
+	check(bareURL, second.String(), "deploy", second.String())
+	check(worktree.Filesystem.Root()+"/deploy", "HEAD", ".", second.String())
+	check(t.TempDir(), "HEAD", ".", "local")
+	if err := bare.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, branch)); err != nil {
+		t.Fatal(err)
+	}
+	check(bareURL, "HEAD", "deploy", first.String())
+	if err := bare.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("master"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := bare.Storer.RemoveReference(branch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetch(bareURL, "next", "."); err == nil {
+		t.Fatal("fetched a branch after it was pruned")
+	}
+	if _, err := fetch(bareURL, "HEAD", "../"); err == nil {
+		t.Fatal("accepted an escaping source path")
+	}
+	if err := bare.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("missing"))); err != nil {
+		t.Fatal(err)
+	}
+	check(bareURL, "release", "deploy", first.String())
+	if _, err := fetch(bareURL, "HEAD", "."); err == nil {
+		t.Fatal("used an old default after remote HEAD disappeared")
+	}
+	if err := bare.Storer.SetReference(plumbing.NewHashReference(plumbing.NewTagReferenceName("release"), second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetch(bareURL, "release", "."); err == nil || !strings.Contains(err.Error(), "changed existing tag") {
+		t.Fatalf("updated an existing tag: %v", err)
+	}
 }

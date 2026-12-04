@@ -61,7 +61,7 @@ func TestSyncWavesWaitForDeploymentBeforeApplyingAndPruning(t *testing.T) {
 		Name: "waves", Source: spec.Source{RepoURL: dir},
 		SyncPolicy: spec.SyncPolicy{Automated: true, Prune: true},
 	}
-	fetcher, err := git.NewCLIFetcher(t.TempDir())
+	fetcher, err := git.NewRepositoryFetcher(t.TempDir(), git.SSHConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
