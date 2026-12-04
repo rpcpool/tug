@@ -117,7 +117,9 @@ job ${jsonencode(job_id)} {
         TUG_PROJECTS_FILE = "$$${NOMAD_TASK_DIR}/projects.hcl"
 %{ endif ~}
 %{ if git_ssh != null ~}
-        GIT_SSH_COMMAND = "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=none -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o VerifyHostKeyDNS=no -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o \"UserKnownHostsFile=\\\"$NOMAD_SECRETS_DIR/git-known-hosts\\\"\" -i \"$NOMAD_SECRETS_DIR/git-deploy-key\""
+        TUG_GIT_SSH_REPO             = ${jsonencode(git_ssh.repo_url)}
+        TUG_GIT_SSH_KEY_FILE         = "$$${NOMAD_SECRETS_DIR}/git-deploy-key"
+        TUG_GIT_SSH_KNOWN_HOSTS_FILE = "$$${NOMAD_SECRETS_DIR}/git-known-hosts"
 %{ endif ~}
 %{ if oidc_issuer_url != "" ~}
         TUG_OIDC_ISSUER_URL = ${jsonencode(oidc_issuer_url)}

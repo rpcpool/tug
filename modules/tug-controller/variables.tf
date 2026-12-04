@@ -45,20 +45,22 @@ variable "bootstrap_revision" {
 
 variable "git_ssh" {
   type = object({
+    repo_url        = string
     key_secret_path = string
     known_hosts     = string
     uid             = optional(number, 65532)
   })
   default     = null
-  description = "Optional SSH deploy key secret path, pinned host keys, and container user ID."
+  description = "Optional private Git SSH source and its deploy key secret path, pinned host keys, and container user ID."
 
   validation {
     condition = var.git_ssh == null ? true : (
+      try(trimspace(var.git_ssh.repo_url) != "", false) &&
       try(trimspace(var.git_ssh.key_secret_path) != "", false) &&
       try(trimspace(var.git_ssh.known_hosts) != "", false) &&
       var.git_ssh.uid >= 0 && floor(var.git_ssh.uid) == var.git_ssh.uid
     )
-    error_message = "Set a nonempty key_secret_path and known_hosts, and a nonnegative integer uid."
+    error_message = "Set a nonempty repo_url, key_secret_path and known_hosts, and a nonnegative integer uid."
   }
 }
 variable "nomad_address" {

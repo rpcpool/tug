@@ -90,7 +90,7 @@ regional_deployments:
 	if err != nil {
 		t.Fatal(err)
 	}
-	fetcher, err := git.NewCLIFetcher(t.TempDir())
+	fetcher, err := git.NewRepositoryFetcher(t.TempDir(), git.SSHConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

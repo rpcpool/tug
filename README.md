@@ -64,6 +64,8 @@ Tug also has a web UI. Open `/` on the controller's HTTP listener to see applica
 
 For OIDC sign-in, set `TUG_OIDC_ISSUER_URL`, `TUG_OIDC_CLIENT_ID`, `TUG_OIDC_CLIENT_SECRET`, and `TUG_OIDC_BASE_URL`. Register the browser-facing callback, for example `https://tug.example.com/auth/callback`.
 
+Tug fetches Git repositories and checks out revisions in Go. Public HTTPS sources and local Git repositories work without Git or SSH executables. For a private repository over SSH, set `TUG_GIT_SSH_REPO` to its exact source URL and set `TUG_GIT_SSH_KEY_FILE` and `TUG_GIT_SSH_KNOWN_HOSTS_FILE` to the key and pinned host-key files. This is the SSH configuration; Git credential helpers, SSH agents, and OpenSSH client configuration are unsupported.
+
 Tug requests the `profile` scope by default when the provider advertises it. The account menu shows the `name`, `preferred_username`, or verified `email` claim from the ID token. Set `TUG_OIDC_SCOPES` to choose the scopes explicitly.
 
 Use `--projects-file` to constrain each project's Git sources, resource kinds, and Nomad destinations. The controller applies those limits to scheduled refreshes, Git and Nomad events, and user-initiated deployments. Put the policy file under operator control and configure OIDC for the HTTP listener.
