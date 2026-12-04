@@ -145,6 +145,20 @@ variable "opa_decision_url" {
   default     = ""
   description = "Optional OPA Data API URL for Nomad job decisions. An empty value disables OPA."
 }
+variable "nomad_job_regions" {
+  type = map(object({
+    address                = string
+    namespace              = optional(string, "default")
+    credential_secret_path = string
+  }))
+  default     = {}
+  description = "Optional regional Nomad job clients. Each credential endpoint must return secret_id."
+
+  validation {
+    condition     = alltrue([for region in keys(var.nomad_job_regions) : can(regex("^[a-zA-Z0-9][a-zA-Z0-9_-]*$", region))])
+    error_message = "Nomad job region names must begin with a letter or number and use letters, numbers, underscores, or hyphens."
+  }
+}
 variable "projects_hcl" {
   type    = string
   default = ""

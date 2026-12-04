@@ -151,7 +151,8 @@ func (r *ApplicationReconciler) validateResource(app spec.Application, ref store
 }
 
 func (r *ApplicationReconciler) registerOwnedJob(job, live *api.Job, opts *api.WriteOptions) (*api.JobRegisterResponse, error) {
-	if jobs, ok := r.Nomad.Jobs.(interface {
+	jobs := r.Nomad.jobsForRegion(opts.Region)
+	if jobs, ok := jobs.(interface {
 		EnforceRegister(*api.Job, uint64, *api.WriteOptions) (*api.JobRegisterResponse, *api.WriteMeta, error)
 	}); ok {
 		index := uint64(0)
@@ -164,6 +165,6 @@ func (r *ApplicationReconciler) registerOwnedJob(job, live *api.Job, opts *api.W
 		response, _, err := jobs.EnforceRegister(job, index, opts)
 		return response, err
 	}
-	response, _, err := r.Nomad.Jobs.Register(job, opts)
+	response, _, err := jobs.Register(job, opts)
 	return response, err
 }

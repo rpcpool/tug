@@ -32,4 +32,20 @@ For a private Git source over SSH, set `git_ssh.repo_url` to the exact repositor
 
 Set `opa_decision_url` to an OPA Data API decision endpoint to check jobs before registration. If you run OPA in the controller group, add the OPA task through `extra_tasks_hcl` and use a loopback URL. See the [OPA example](../../examples/opa) for the decision contract.
 
+## Regional job credentials
+
+Set `nomad_region` to the default client's region and add any additional endpoint to `nomad_job_regions`. Each entry supplies `address`, an optional `namespace` for events and HCL parsing, and `credential_secret_path`. The task reads the endpoint's `secret_id` into its secrets directory and restarts when the token changes. Authorize only the credential endpoints this controller needs and scope each token to its application namespaces.
+
+```hcl
+nomad_job_regions = {
+  west = {
+    address                = "https://nomad-west.example.com:4646"
+    namespace              = "workloads"
+    credential_secret_path = "nomad-west/creds/tug"
+  }
+}
+```
+
+Each additional region watches its configured namespace with a separate reconnect cursor. `nomad_event_namespace` and `nomad_event_namespaces` configure the default client's event streams. The default client also keeps the state stores.
+
 See [the example](../../examples/tofu-controller) for a complete caller configuration.

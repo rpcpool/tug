@@ -293,20 +293,31 @@ func (f eventStreamFunc) Stream(ctx context.Context, topics map[api.Topic][]stri
 	return f(ctx, topics, index, opts)
 }
 
-func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
+func TestNomadEventStreamsMaintainIndependentCursors(t *testing.T) {
+	t.Run("namespaces", func(t *testing.T) {
+		testNomadEventCursors(t, [2]api.QueryOptions{{Namespace: "apps"}, {Namespace: "services"}})
+	})
+	t.Run("regions", func(t *testing.T) {
+		testNomadEventCursors(t, [2]api.QueryOptions{{Namespace: "apps", Region: "east"}, {Namespace: "apps", Region: "west"}})
+	})
+}
+
+func testNomadEventCursors(t *testing.T, scopes [2]api.QueryOptions) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	allowApps := make(chan struct{})
 	appsDenied := make(chan struct{}, 1)
 	type attempt struct {
 		namespace string
+		region    string
 		cursor    uint64
 	}
 	reconnected := make(chan attempt, 2)
 	provider := eventStreamFunc(func(ctx context.Context, _ map[api.Topic][]string, cursor uint64, opts *api.QueryOptions) (<-chan *api.Events, error) {
 		var index uint64
-		switch opts.Namespace {
-		case "apps":
+		switch {
+		case opts.Namespace == scopes[0].Namespace && opts.Region == scopes[0].Region:
 			select {
 			case <-allowApps:
 				index = 41
@@ -317,11 +328,11 @@ func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
 				}
 				return nil, errors.New("apps event stream unavailable")
 			}
-		case "services":
+		case opts.Namespace == scopes[1].Namespace && opts.Region == scopes[1].Region:
 			index = 99
 		default:
-			t.Errorf("unexpected namespace requested: %q", opts.Namespace)
-			return nil, errors.New("unexpected namespace")
+			t.Errorf("unexpected event stream scope: %q/%q", opts.Region, opts.Namespace)
+			return nil, errors.New("unexpected event stream scope")
 		}
 		events := make(chan *api.Events, 1)
 		if cursor == 0 {
@@ -329,7 +340,7 @@ func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
 			close(events)
 		} else {
 			select {
-			case reconnected <- attempt{opts.Namespace, cursor}:
+			case reconnected <- attempt{opts.Namespace, opts.Region, cursor}:
 			case <-ctx.Done():
 			}
 		}
@@ -350,21 +361,22 @@ func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
 			keys <- key
 		}
 	}()
-	nextKey := func(want string) {
+	nextKey := func(want api.QueryOptions) {
 		t.Helper()
 		select {
 		case key := <-keys:
-			if key.Namespace != want || key.Name != "web" {
-				t.Fatalf("got key %v, want Job/%s/web", key, want)
+			if key.Namespace != want.Namespace || key.Region != want.Region || key.Name != "web" {
+				t.Fatalf("got key %v, want Job/%s/%s/web", key, want.Region, want.Namespace)
 			}
 		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s", want)
+			t.Fatalf("timed out waiting for %s/%s", want.Region, want.Namespace)
 		}
 	}
-	for _, namespace := range []string{"apps", "services"} {
+	for _, scope := range scopes {
 		source := operator.NewNomadEventSource(nil, nil, nil)
 		source.Provider = provider
-		source.Namespace = namespace
+		source.Namespace = scope.Namespace
+		source.Region = scope.Region
 		source.BaseBackoff = time.Millisecond
 		go func() { done <- source.Start(ctx, queue) }()
 	}
@@ -374,19 +386,19 @@ func TestNomadEventStreamsMaintainIndependentNamespaceCursors(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for the apps stream failure")
 	}
-	nextKey("services")
+	nextKey(scopes[1])
 	close(allowApps)
-	nextKey("apps")
+	nextKey(scopes[0])
 	cursors := make(map[string]uint64)
 	for range 2 {
 		select {
 		case resumed := <-reconnected:
-			cursors[resumed.namespace] = resumed.cursor
+			cursors[resumed.region+"/"+resumed.namespace] = resumed.cursor
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for independent reconnects")
 		}
 	}
-	if cursors["apps"] != 41 || cursors["services"] != 99 {
+	if cursors[scopes[0].Region+"/"+scopes[0].Namespace] != 41 || cursors[scopes[1].Region+"/"+scopes[1].Namespace] != 99 {
 		t.Fatalf("unexpected reconnect cursors: %v", cursors)
 	}
 	cancel()
