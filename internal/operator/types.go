@@ -18,6 +18,7 @@ const DefaultNamespace = "default"
 // k8s.io/apimachinery/pkg/types.NamespacedName with an optional Kind.
 type Key struct {
 	Kind      string `json:"kind,omitempty"`
+	Region    string `json:"region,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
 }
@@ -27,6 +28,9 @@ func (k Key) String() string {
 	ns := k.Namespace
 	if ns == "" {
 		ns = DefaultNamespace
+	}
+	if k.Region != "" {
+		ns = k.Region + "/" + ns
 	}
 	if k.Kind != "" {
 		return fmt.Sprintf("%s/%s/%s", k.Kind, ns, k.Name)

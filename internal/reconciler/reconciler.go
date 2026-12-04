@@ -256,9 +256,9 @@ type ApplicationReconciler struct {
 	applicationLocks [64]sync.Mutex
 	rolloutMu        sync.Mutex
 
-	// ownerMu protects resourceOwners map: "Kind/Namespace/Name" -> operator.Key{Kind: "Application", Namespace, Name}
 	ownerMu        sync.RWMutex
 	resourceOwners map[string]operator.Key
+	eventAddresses map[operator.Key][]string
 }
 
 // NewApplicationReconciler creates a ready-to-use ApplicationReconciler.
@@ -273,49 +273,7 @@ func NewApplicationReconciler(apps ApplicationProvider, fetcher git.Fetcher, nom
 		Store:          st,
 		Logger:         logger,
 		resourceOwners: make(map[string]operator.Key),
-	}
-}
-
-// NomadEventMapper returns an operator.EventMapper that maps Nomad events on managed
-// resources back to their owning Application Key (via `Meta["tug.app"]` or tracked inventory)
-// to trigger immediate self-healing or health status updates.
-func (r *ApplicationReconciler) NomadEventMapper() operator.EventMapper {
-	return func(ev api.Event, streamNamespace string) []operator.Key {
-		defaultKeys := operator.DefaultNomadEventMapper(ev, streamNamespace)
-		if len(defaultKeys) == 0 {
-			return nil
-		}
-		if ev.Topic == api.TopicJob {
-			if job, err := ev.Job(); err == nil && job != nil {
-				if appName := job.Meta[MetaApp]; appName != "" {
-					appNS := job.Meta[MetaAppNamespace]
-					if appNS == "" {
-						appNS = "default"
-					}
-					return []operator.Key{{
-						Kind:      "Application",
-						Namespace: appNS,
-						Name:      appName,
-					}}
-				}
-			}
-		}
-
-		// Fall back to looking up the resource in our known inventory ownership index.
-		var out []operator.Key
-		r.ownerMu.RLock()
-		defer r.ownerMu.RUnlock()
-		for _, k := range defaultKeys {
-			ref := store.ResourceRef{
-				Kind:      store.ResourceKind(k.Kind),
-				Namespace: k.Namespace,
-				Name:      k.Name,
-			}
-			if appKey, ok := r.resourceOwners[ref.Key()]; ok {
-				out = append(out, appKey)
-			}
-		}
-		return out
+		eventAddresses: make(map[operator.Key][]string),
 	}
 }
 
@@ -331,6 +289,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 		return operator.Result{}, fmt.Errorf("get application %s/%s: %w", ns, req.Key.Name, err)
 	}
 	if app == nil {
+		r.replaceEventOwners(operator.Key{Kind: KindApplication, Namespace: ns, Name: req.Key.Name}, "", nil)
 		return operator.Result{}, nil
 	}
 	app.ApplyDefaults()
@@ -414,12 +373,8 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 
 	resources := report.managedResources(true)
 
-	appKey := operator.Key{Kind: "Application", Namespace: app.Namespace, Name: app.Name}
-	r.ownerMu.Lock()
-	for _, res := range resources {
-		r.resourceOwners[res.Key()] = appKey
-	}
-	r.ownerMu.Unlock()
+	appKey := operator.Key{Kind: KindApplication, Namespace: app.Namespace, Name: app.Name}
+	r.replaceEventOwners(appKey, app.Destination.Region, resources)
 
 	msg := fmt.Sprintf("reconciled %d resources at revision %s", len(resources), shortRev(report.Revision))
 	if report.waitingRollout != "" {

@@ -32,7 +32,7 @@ Set `opa_decision_url` to an OPA Data API decision endpoint to check jobs before
 
 ## Regional job credentials
 
-Set `nomad_region` to the default client's region and add any additional endpoint to `nomad_job_regions`. Each entry supplies `address`, an optional `namespace` for HCL parsing, and `credential_secret_path`. The task reads the endpoint's `secret_id` into its secrets directory and restarts when the token changes. Authorize only the credential endpoints this controller needs and scope each token to its application namespaces.
+Set `nomad_region` to the default client's region and add any additional endpoint to `nomad_job_regions`. Each entry supplies `address`, an optional `namespace` for events and HCL parsing, and `credential_secret_path`. The task reads the endpoint's `secret_id` into its secrets directory and restarts when the token changes. Authorize only the credential endpoints this controller needs and scope each token to its application namespaces.
 
 ```hcl
 nomad_job_regions = {
@@ -44,6 +44,6 @@ nomad_job_regions = {
 }
 ```
 
-Additional regions reconcile through periodic resync. The default client keeps the event streams and state stores.
+Each additional region watches its configured namespace with a separate reconnect cursor. `nomad_event_namespace` and `nomad_event_namespaces` configure the default client's event streams. The default client also keeps the state stores.
 
 See [the example](../../examples/tofu-controller) for a complete caller configuration.

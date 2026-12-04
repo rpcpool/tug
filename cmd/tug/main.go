@@ -201,7 +201,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	consulPrefix := fs.String("consul-prefix", envOr("TUG_CONSUL_PREFIX", "tug/status"), "Consul KV prefix for status storage")
 	consulAuditPrefix := fs.String("consul-audit-prefix", envOr("TUG_CONSUL_AUDIT_PREFIX", "tug/audit"), "Consul KV prefix for append-only audit events")
 	nomadAddr := fs.String("nomad-addr", envOr("NOMAD_ADDR", "http://127.0.0.1:4646"), "Nomad HTTP API address")
-	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad job operations")
+	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad jobs and events")
 	nomadVarNS := fs.String("nomad-var-namespace", envOr("TUG_NOMAD_VAR_NAMESPACE", "default"), "Nomad namespace for nomad-var status pointers")
 	nomadVarPrefix := fs.String("nomad-var-prefix", envOr("TUG_NOMAD_VAR_PREFIX", "tug/status"), "Nomad variable path prefix for status pointers")
 	nomadAuditPrefix := fs.String("nomad-audit-prefix", envOr("TUG_NOMAD_AUDIT_PREFIX", "tug/audit"), "Nomad variable path prefix for append-only audit events")
@@ -288,10 +288,11 @@ func runController(args []string, stdout, stderr io.Writer) error {
 		appProvider = &reconciler.DirectoryAppProvider{Dir: *appsDir, GeneratorFetcher: generator}
 	}
 
-	backend, err := newJobBackend(mgr.Client(), nomadCfg.Region, *jobRegions)
+	regionalClients, err := newRegionalNomadClients(nomadCfg.Region, *jobRegions)
 	if err != nil {
 		return err
 	}
+	backend := newJobBackend(mgr.Client(), nomadCfg.Region, regionalClients)
 	appRec := reconciler.NewApplicationReconciler(
 		appProvider,
 		fetcher,
@@ -336,12 +337,8 @@ func runController(args []string, stdout, stderr io.Writer) error {
 		Watches(gitPollerSrc).
 		WithConcurrency(*workers)
 
-	// 3. Watch Nomad events with a separate cursor for each namespace.
-	eventMapper := appRec.NomadEventMapper()
-	for _, namespace := range eventNamespaces {
-		source := operator.NewNomadEventSource(mgr.Client(), nil, eventMapper)
-		source.Namespace = namespace
-		source.Logger = logger.With("namespace", namespace)
+	// 3. Keep each Nomad region and namespace on its own event stream.
+	for _, source := range nomadEventSources(mgr.Client(), nomadCfg.Region, eventNamespaces, regionalClients, appRec.NomadEventMapper(), logger) {
 		controllerBuilder.Watches(source)
 	}
 
@@ -576,10 +573,11 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	backend, err := newJobBackend(client, nomadCfg.Region, *jobRegions)
+	regionalClients, err := newRegionalNomadClients(nomadCfg.Region, *jobRegions)
 	if err != nil {
 		return err
 	}
+	backend := newJobBackend(client, nomadCfg.Region, regionalClients)
 	rec := reconciler.NewApplicationReconciler(
 		reconciler.NewStaticAppProvider(apps...),
 		fetcher,

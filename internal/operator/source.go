@@ -105,8 +105,8 @@ func (s *PeriodicSource) Start(ctx context.Context, queue WorkQueue) error {
 	}
 }
 
-// EventMapper maps an event and its stream namespace to reconciliation keys.
-type EventMapper func(ev api.Event, streamNamespace string) []Key
+// EventMapper maps an event and its stream scope to reconciliation keys.
+type EventMapper func(ev api.Event, streamNamespace, streamRegion string) []Key
 
 // EventStreamProvider abstracts Nomad's EventStream.Stream method for testability.
 type EventStreamProvider interface {
@@ -120,6 +120,7 @@ type NomadEventSource struct {
 	Provider    EventStreamProvider
 	Topics      map[api.Topic][]string
 	Namespace   string
+	Region      string
 	Mapper      EventMapper
 	Logger      *slog.Logger
 	BaseBackoff time.Duration
@@ -203,7 +204,7 @@ func (s *NomadEventSource) Start(ctx context.Context, queue WorkQueue) error {
 		if ns == "" {
 			ns = "*"
 		}
-		q := &api.QueryOptions{Namespace: ns}
+		q := &api.QueryOptions{Namespace: ns, Region: s.Region}
 
 		streamCtx, cancel := context.WithCancel(ctx)
 		eventsCh, err := s.Provider.Stream(streamCtx, s.Topics, idx, q)
@@ -260,7 +261,7 @@ func (s *NomadEventSource) Start(ctx context.Context, queue WorkQueue) error {
 						}
 						s.mu.Unlock()
 					}
-					for _, key := range mapper(ev, ns) {
+					for _, key := range mapper(ev, ns, s.Region) {
 						if key.Name != "" {
 							queue.Add(key)
 						}
@@ -284,19 +285,25 @@ func (s *NomadEventSource) Start(ctx context.Context, queue WorkQueue) error {
 }
 
 // DefaultNomadEventMapper uses the stream namespace when a payload omits it.
-func DefaultNomadEventMapper(ev api.Event, streamNamespace string) []Key {
+func DefaultNomadEventMapper(ev api.Event, streamNamespace, streamRegion string) []Key {
 	scoped := streamNamespace != "" && streamNamespace != "*"
 	jobKey := func(namespace, name string) []Key {
+		if name == "" {
+			return nil
+		}
 		if namespace == "" {
-			namespace = DefaultNamespace
 			if scoped {
 				namespace = streamNamespace
+			} else if streamRegion != "" {
+				return nil
+			} else {
+				namespace = DefaultNamespace
 			}
 		}
 		if scoped && namespace != streamNamespace {
 			return nil
 		}
-		return []Key{{Kind: string(api.TopicJob), Namespace: namespace, Name: name}}
+		return []Key{{Kind: string(api.TopicJob), Region: streamRegion, Namespace: namespace, Name: name}}
 	}
 	switch ev.Topic {
 	case api.TopicJob:
