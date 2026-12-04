@@ -42,13 +42,9 @@
             ./LICENSE
           ];
         };
-        vendorHash = "sha256-9NywiCJy+SOisHx1aiTxiryAjWwejzyika9UaGKRpfA=";
+        vendorHash = "sha256-svxVJyGN+sHXK9/hY1G165AmOmviBjMVrBq6SI7Or1g=";
         subPackages = ["cmd/tug"];
-        nativeBuildInputs = with pkgs; [git makeWrapper];
-
-        postFixup = ''
-          wrapProgram "$out/bin/tug" --prefix PATH : ${lib.makeBinPath [pkgs.git pkgs.openssh]}
-        '';
+        nativeBuildInputs = [pkgs.git];
 
         meta = {
           description = "GitOps controller for Nomad";

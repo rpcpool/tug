@@ -26,6 +26,8 @@ Set `allocation_readiness_port` with `http_expose = false` to make deployment he
 
 For OIDC, set `oidc_issuer_url`, `oidc_base_url`, and `oidc_secret_path`. Register `/auth/callback` at the browser-facing base URL. The task reads `client_secret` from Vault at runtime. It also reads `client_id` unless supplied as `oidc_client_id`. The OIDC path needs Vault access in both Nomad credential modes. Use `oidc_allowed_groups` to restrict sign-in and `projects_hcl` to define project access.
 
+For a private Git source over SSH, set `git_ssh.repo_url` to the exact repository URL used by the application. Set `git_ssh.key_secret_path` to the KV v2 API path that contains `private_key` and `git_ssh.known_hosts` to the trusted host keys in OpenSSH `known_hosts` format. Grant the runtime secret-store credential read access to the key and grant the deploy key read-only access on the Git host. Tug uses native SSH and reads the key from its task secret directory. Set `git_ssh.uid` for images that run as a user other than the supplied Tug image's UID `65532`.
+
 ## Job policy
 
 Set `opa_decision_url` to an OPA Data API decision endpoint to check jobs before registration. If you run OPA in the controller group, add the OPA task through `extra_tasks_hcl` and use a loopback URL. See the [OPA example](../../examples/opa) for the decision contract.

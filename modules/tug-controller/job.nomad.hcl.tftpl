@@ -72,7 +72,7 @@ job ${jsonencode(job_id)} {
         change_mode = "restart"
       }
 %{ endif ~}
-%{ if !nomad_workload_identity || oidc_issuer_url != "" ~}
+%{ if !nomad_workload_identity || oidc_issuer_url != "" || git_ssh != null ~}
       vault {
 %{ if vault_role != null ~}
         role = ${jsonencode(vault_role)}
@@ -116,6 +116,11 @@ job ${jsonencode(job_id)} {
 %{ if projects_hcl != "" ~}
         TUG_PROJECTS_FILE = "$$${NOMAD_TASK_DIR}/projects.hcl"
 %{ endif ~}
+%{ if git_ssh != null ~}
+        TUG_GIT_SSH_REPO             = ${jsonencode(git_ssh.repo_url)}
+        TUG_GIT_SSH_KEY_FILE         = "$$${NOMAD_SECRETS_DIR}/git-deploy-key"
+        TUG_GIT_SSH_KNOWN_HOSTS_FILE = "$$${NOMAD_SECRETS_DIR}/git-known-hosts"
+%{ endif ~}
 %{ if oidc_issuer_url != "" ~}
         TUG_OIDC_ISSUER_URL = ${jsonencode(oidc_issuer_url)}
         TUG_OIDC_BASE_URL   = ${jsonencode(oidc_base_url)}
@@ -146,6 +151,22 @@ job ${jsonencode(job_id)} {
         {{ end }}
 %{ endif ~}
         ENV
+      }
+%{ endif ~}
+%{ if git_ssh != null ~}
+      template {
+        destination          = "secrets/git-deploy-key"
+        perms                = "0600"
+        uid                  = ${git_ssh.uid}
+        change_mode          = "restart"
+        error_on_missing_key = true
+        data = <<-KEY
+        {{ with secret ${jsonencode(git_ssh.key_secret_path)} }}{{ .Data.data.private_key }}{{ end }}
+        KEY
+      }
+      template {
+        destination = "secrets/git-known-hosts"
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(format("%s\n", chomp(git_ssh.known_hosts)))))}
       }
 %{ endif ~}
 %{ if applications_hcl != "" ~}
