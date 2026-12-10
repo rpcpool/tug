@@ -25,6 +25,7 @@ import (
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/githubapp"
 	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/jobpolicy"
 	"github.com/rpcpool/triton/internal/operator"
@@ -196,6 +197,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	bootstrapPath := fs.String("bootstrap-path", envOr("TUG_BOOTSTRAP_PATH", "."), "Subdirectory in bootstrap-repo containing Application specs")
 	bootstrapRev := fs.String("bootstrap-revision", envOr("TUG_BOOTSTRAP_REVISION", "HEAD"), "Target revision for bootstrap-repo")
 	cacheDir := fs.String("cache-dir", envOr("TUG_CACHE_DIR", ""), "Local directory for Git worktree cache")
+	githubAppFile := fs.String("github-app-credentials-file", os.Getenv("TUG_GITHUB_APP_CREDENTIALS_FILE"), "Trusted GitHub App credentials JSON file for private GitHub repositories")
 	stateBackend := fs.String("state-backend", envOr("TUG_STATE_BACKEND", "memory"), "State store backend: consul | nomad-var | memory")
 	auditBackend := fs.String("audit-backend", envOr("TUG_AUDIT_BACKEND", ""), "Audit event backend (defaults to --state-backend): consul | nomad-var | memory")
 	consulAddr := fs.String("consul-addr", envOr("CONSUL_HTTP_ADDR", "http://127.0.0.1:8500"), "Consul HTTP address (for --state-backend=consul)")
@@ -274,7 +276,7 @@ func runController(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fetcher, err := newGitFetcher(*cacheDir)
+	fetcher, err := newGitFetcher(*cacheDir, *githubAppFile)
 	if err != nil {
 		return err
 	}
@@ -451,12 +453,20 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	return mgr.Start(ctx)
 }
 
-func newGitFetcher(cacheDir string) (*git.RepositoryFetcher, error) {
-	return git.NewRepositoryFetcher(cacheDir, git.SSHConfig{
+func newGitFetcher(cacheDir, githubAppCredentialsFile string) (*git.RepositoryFetcher, error) {
+	var githubApp git.GitHubAppTokenProvider
+	if githubAppCredentialsFile != "" {
+		provider, err := githubapp.LoadCredentials(githubAppCredentialsFile)
+		if err != nil {
+			return nil, fmt.Errorf("configure --github-app-credentials-file: %w", err)
+		}
+		githubApp = provider
+	}
+	return git.NewRepositoryFetcherWithGitHubApp(cacheDir, git.SSHConfig{
 		RepositoryURL:  os.Getenv("TUG_GIT_SSH_REPO"),
 		KeyFile:        os.Getenv("TUG_GIT_SSH_KEY_FILE"),
 		KnownHostsFile: os.Getenv("TUG_GIT_SSH_KNOWN_HOSTS_FILE"),
-	})
+	}, githubApp)
 }
 
 func configureOIDC(ctx context.Context, requestGroups bool) (*webui.OIDC, error) {
@@ -566,6 +576,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	artifactPins := fs.String("artifact-pins", os.Getenv("TUG_ARTIFACT_PINS"), "JSON list of release artifact pins")
 	cacheDir := fs.String("cache-dir", envOr("TUG_CACHE_DIR", ""), "Local directory for Git worktree cache")
 	exitCode := fs.Bool("exit-code", false, "Return non-zero error when Application is OutOfSync")
+	githubAppFile := fs.String("github-app-credentials-file", os.Getenv("TUG_GITHUB_APP_CREDENTIALS_FILE"), "Trusted GitHub App credentials JSON file for private GitHub repositories")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -583,7 +594,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	}
 
 	ctx := context.Background()
-	fetcher, err := newGitFetcher(*cacheDir)
+	fetcher, err := newGitFetcher(*cacheDir, *githubAppFile)
 	if err != nil {
 		return err
 	}

@@ -72,7 +72,7 @@ job ${jsonencode(job_id)} {
         change_mode = "restart"
       }
 %{ endif ~}
-%{ if !nomad_workload_identity || oidc_issuer_url != "" || length(nomad_job_regions) > 0 || git_ssh != null ~}
+%{ if !nomad_workload_identity || oidc_issuer_url != "" || length(nomad_job_regions) > 0 || git_ssh != null || github_app_secret_path != "" ~}
       vault {
 %{ if vault_role != null ~}
         role = ${jsonencode(vault_role)}
@@ -136,6 +136,9 @@ job ${jsonencode(job_id)} {
         TUG_GIT_SSH_KEY_FILE         = "$$${NOMAD_SECRETS_DIR}/git-deploy-key"
         TUG_GIT_SSH_KNOWN_HOSTS_FILE = "$$${NOMAD_SECRETS_DIR}/git-known-hosts"
 %{ endif ~}
+%{ if github_app_secret_path != "" ~}
+        TUG_GITHUB_APP_CREDENTIALS_FILE = "$$${NOMAD_SECRETS_DIR}/github-app.json"
+%{ endif ~}
 %{ if oidc_issuer_url != "" ~}
         TUG_OIDC_ISSUER_URL = ${jsonencode(oidc_issuer_url)}
         TUG_OIDC_BASE_URL   = ${jsonencode(oidc_base_url)}
@@ -195,6 +198,26 @@ job ${jsonencode(job_id)} {
       template {
         destination = "secrets/git-known-hosts"
         data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(format("%s\n", chomp(git_ssh.known_hosts)))))}
+      }
+%{ endif ~}
+%{ if github_app_secret_path != "" ~}
+      template {
+        destination          = "secrets/github-app.json"
+        perms                = "0400"
+        uid                  = 65532
+        gid                  = 65532
+        change_mode          = "restart"
+        error_on_missing_key = true
+        data                 = <<-GITHUB_APP
+        {{- with secret ${jsonencode(github_app_secret_path)} }}
+        {
+          "app_id": {{ .Data.data.app_id | toJSON }},
+          "installation_id": {{ .Data.data.installation_id | toJSON }},
+          "private_key": {{ .Data.data.private_key | toJSON }},
+          "repositories": {{ .Data.data.repositories | toJSON }}
+        }
+        {{- end }}
+        GITHUB_APP
       }
 %{ endif ~}
 %{ if applications_hcl != "" ~}
