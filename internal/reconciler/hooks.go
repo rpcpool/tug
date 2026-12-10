@@ -58,16 +58,18 @@ func (r *ApplicationReconciler) runHooks(ctx context.Context, app spec.Applicati
 				// again could repeat a migration whose outcome is now unknown.
 				status.State = "Failed"
 			} else {
-				if r.jobChecksRequired(app) {
-					plan, _, err := jobs.Plan(job, true, w)
-					if err != nil {
+				var plan *api.JobPlanResponse
+				if r.jobPlanRequired(app) {
+					var planErr error
+					plan, _, planErr = jobs.Plan(job, true, w)
+					if planErr != nil {
 						return fmt.Errorf("Nomad job plan unavailable for %s hook %q", phase, name)
 					}
-					entry := DiffEntry{Resource: store.ResourceRef{Namespace: *job.Namespace, Name: name}}
-					r.checkJob(ctx, app, &entry, job, plan)
-					if err := entry.validationError(); err != nil {
-						return fmt.Errorf("%s hook: %w", phase, err)
-					}
+				}
+				entry := DiffEntry{Resource: store.ResourceRef{Namespace: *job.Namespace, Name: name}}
+				r.checkJob(ctx, app, &entry, job, plan, r.Admission.VerifyImages)
+				if err := entry.validationError(); err != nil {
+					return fmt.Errorf("%s hook: %w", phase, err)
 				}
 				if _, err := r.registerOwnedJob(job, nil, w); err != nil {
 					return err

@@ -42,7 +42,7 @@
             ./LICENSE
           ];
         };
-        vendorHash = "sha256-svxVJyGN+sHXK9/hY1G165AmOmviBjMVrBq6SI7Or1g=";
+        vendorHash = "sha256-G3cGLdhyC70iliRE4i084ZSOg7IPr/G8mV9I8oEy/X8=";
         subPackages = ["cmd/tug"];
         nativeBuildInputs = [pkgs.git];
 

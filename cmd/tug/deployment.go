@@ -213,7 +213,7 @@ func (d *deploymentHTTP) register(mux *http.ServeMux, auth *webui.OIDC) {
 				http.Error(w, "Audit history is unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			op, queueErr := d.rec.QueueSync(r.Context(), ns, name, plan.Revision, reconciler.ConfigurationDigest(*app), operationActor(auth, r, app.Project))
+			op, queueErr := d.rec.QueueSync(r.Context(), ns, name, plan.Revision, d.rec.ConfigurationDigest(*app), operationActor(auth, r, app.Project))
 			err = queueErr
 			if err != nil {
 				_ = d.recordAudit(auth, r, "sync", app.Project, ns+"/"+name, plan.Revision, "", "failed")
@@ -333,7 +333,7 @@ func (d *deploymentHTTP) register(mux *http.ServeMux, auth *webui.OIDC) {
 			CSRF, Configuration string
 			CanDeploy           bool
 			Action              string
-		}{report, auth.CSRFToken(r), reconciler.ConfigurationDigest(*app), report.Revision != "local" && !report.HasBlockingJobChecks(), action})
+		}{report, auth.CSRFToken(r), d.rec.ConfigurationDigest(*app), report.Revision != "local" && !report.HasBlockingJobChecks(), action})
 	})))
 	mux.Handle("POST /application/operation", auth.ProtectAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
@@ -392,7 +392,7 @@ func (d *deploymentHTTP) register(mux *http.ServeMux, auth *webui.OIDC) {
 				break
 			}
 			var op *store.SyncOperation
-			op, err = d.rec.QueueTrack(r.Context(), ns, name, report.Revision, reconciler.ConfigurationDigest(*trackApp), actor)
+			op, err = d.rec.QueueTrack(r.Context(), ns, name, report.Revision, d.rec.ConfigurationDigest(*trackApp), actor)
 			if op != nil {
 				operationID = op.ID
 			}

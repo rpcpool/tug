@@ -112,6 +112,12 @@ job ${jsonencode(job_id)} {
         TUG_NOMAD_EVENT_NAMESPACE = ${jsonencode(nomad_event_namespace)}
 %{ endif ~}
         TUG_LISTEN_ADDR          = ${jsonencode(http_listen_address)}
+%{ if admission_json != "" ~}
+        TUG_ADMISSION_FILE      = "$$${NOMAD_TASK_DIR}/admission.json"
+%{ endif ~}
+%{ if length(artifact_pins) > 0 ~}
+        TUG_ARTIFACT_PINS        = ${jsonencode(jsonencode(artifact_pins))}
+%{ endif ~}
 %{ if opa_decision_url != "" ~}
         TUG_OPA_DECISION_URL    = ${jsonencode(opa_decision_url)}
 %{ endif ~}
@@ -196,6 +202,13 @@ job ${jsonencode(job_id)} {
       template {
         data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(applications_hcl)))}
         destination = "local/applications.app.hcl"
+      }
+%{ endif ~}
+%{ if admission_json != "" ~}
+      template {
+        data        = ${jsonencode(format("{{ base64Decode %q }}", base64encode(admission_json)))}
+        destination = "local/admission.json"
+        change_mode = "restart"
       }
 %{ endif ~}
 %{ if projects_hcl != "" ~}

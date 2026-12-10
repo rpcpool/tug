@@ -25,6 +25,7 @@ import (
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/jobpolicy"
 	"github.com/rpcpool/triton/internal/operator"
 	"github.com/rpcpool/triton/internal/reconciler"
@@ -212,10 +213,20 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	listenAddr := fs.String("listen-addr", envOr("TUG_LISTEN_ADDR", ":8080"), "HTTP listen address for /healthz, /readyz, /api/v1/applications, and /api/v1/webhooks/git")
 	pprofAddr := fs.String("pprof-addr", envOr("TUG_PPROF_ADDR", ""), "Optional pprof listener address, for example 127.0.0.1:6060")
 	webhookSecret := fs.String("webhook-secret", envOr("TUG_WEBHOOK_SECRET", ""), "Optional shared secret for verifying Git push webhook signatures/tokens")
+	admissionFile := fs.String("admission-file", os.Getenv("TUG_ADMISSION_FILE"), "Trusted Nomad admission rules JSON file")
+	artifactPins := fs.String("artifact-pins", os.Getenv("TUG_ARTIFACT_PINS"), "JSON list of release artifact pins")
 	opaDecisionURL := fs.String("opa-decision-url", os.Getenv("TUG_OPA_DECISION_URL"), "Optional OPA Data API URL for Nomad job decisions")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	admissionConfig, err := loadAdmissionFile(*admissionFile)
+	if err != nil {
+		return err
+	}
+	pins, err := jobpins.Parse(*artifactPins)
+	if err != nil {
+		return fmt.Errorf("--artifact-pins: %w", err)
 	}
 	var jobPolicy reconciler.JobPolicy
 	if *opaDecisionURL != "" {
@@ -302,6 +313,8 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	)
 	appRec.Projects = projects
 	appRec.Audit = auditStore
+	appRec.Admission = admissionConfig
+	appRec.ArtifactPins = pins
 	appRec.JobPolicy = jobPolicy
 
 	// Sources:
@@ -549,11 +562,21 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	appPath := fs.String("app", "", "Path to Application spec file or directory")
 	nomadAddr := fs.String("nomad-addr", envOr("NOMAD_ADDR", "http://127.0.0.1:4646"), "Nomad HTTP API address")
 	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad job operations")
+	admissionFile := fs.String("admission-file", os.Getenv("TUG_ADMISSION_FILE"), "Trusted Nomad admission rules JSON file")
+	artifactPins := fs.String("artifact-pins", os.Getenv("TUG_ARTIFACT_PINS"), "JSON list of release artifact pins")
 	cacheDir := fs.String("cache-dir", envOr("TUG_CACHE_DIR", ""), "Local directory for Git worktree cache")
 	exitCode := fs.Bool("exit-code", false, "Return non-zero error when Application is OutOfSync")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	admissionConfig, err := loadAdmissionFile(*admissionFile)
+	if err != nil {
+		return err
+	}
+	pins, err := jobpins.Parse(*artifactPins)
+	if err != nil {
+		return fmt.Errorf("--artifact-pins: %w", err)
 	}
 	if *appPath == "" {
 		return errors.New("--app <file/dir> is required")
@@ -593,6 +616,8 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		store.NewMemoryStore(),
 		nil,
 	)
+	rec.Admission = admissionConfig
+	rec.ArtifactPins = pins
 
 	anyOutOfSync := false
 	for _, app := range apps {
@@ -616,6 +641,9 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "  - %-10s %s/%s: sync=%s health=%s (%s)\n",
 				e.Resource.Kind, e.Resource.Namespace, e.Resource.Name,
 				e.Resource.Sync, e.Resource.Health, details)
+			if e.ValidationMessage != "" {
+				fmt.Fprintf(stdout, "      %s\n", e.ValidationMessage)
+			}
 			for _, placement := range e.Placement {
 				fmt.Fprintf(stdout, "      %s\n", placement.Summary())
 			}

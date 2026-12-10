@@ -57,6 +57,34 @@ The default endpoint handles its configured event namespaces, controller state, 
 
 Tug supports Nomad jobs, namespaces, quotas, CSI volumes, and variables. See [example manifests](examples/manifests) for the file names and HCL syntax. Job diffs use Nomad's plan API.
 
+### Job admission
+
+Use `--admission-file` or `TUG_ADMISSION_FILE` to load trusted JSON admission rules at startup. Set `admission_json` when deploying through the Nomad controller module. Use the same rules with `tug diff`. To update the rules, redeploy the controller.
+
+The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Omit a field to match any value. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+
+The `cosign_images` list sets image signature requirements for matched task groups. Selected Docker and Podman tasks must specify images from a configured registry prefix by SHA-256 digest. This includes generated Connect sidecars and gateways, which require a literal digest-pinned image reference in `connect.sidecar_task.config.image`. Tug verifies each digest against the signer identity and OIDC issuer in every matching rule when it plans a registration, including deployment hooks. Signature failure blocks submission. Install a trusted `cosign` executable on Tug's `PATH` to enable image verification.
+
+See the [downloaded binary and container image examples](examples/admission) for sample rules and jobs.
+
+### Shared artifact pins
+
+Set `TUG_ARTIFACT_PINS` or pass `--artifact-pins` to manage release artifact versions in one place. The value is a JSON array of pins. Each pin matches a literal HTTPS release prefix followed by one version segment and an exact asset name. Tug replaces the version segment and sets Nomad's artifact SHA-256 checksum before planning and registering the job. This applies to HCL and JSON jobs, including deployment hooks.
+
+For example, pin the Cosign Linux amd64 binary with this configuration. Replace the checksum placeholder with the asset's 64-character hexadecimal SHA-256 digest.
+
+```json
+[
+  {
+    "release_prefix": "https://github.com/sigstore/cosign/releases/download/",
+    "version": "v3.1.3",
+    "sha256": { "cosign-linux-amd64": "<release asset SHA-256>" }
+  }
+]
+```
+
+Keep pins in trusted controller configuration. To roll out an update, change the version and checksums together and redeploy Tug. The next reconciliation uses the new pins under each application's sync policy. A pin change can rerun a hook whose rendered job changes. Rolling back a Git revision uses the current pins. Pass the same configuration to `tug diff` to preview the controller's desired jobs. The Nomad deployment module accepts these pins through `artifact_pins`.
+
 ### Job placement and policy
 
 Deployment previews and `tug diff` show task groups the Nomad plan could not place. Findings include the node pool, unmet constraints, and exhausted resources when Nomad supplies them. Placement findings are advisory by default. Set `require_placement = true` in an operator-managed project to block a job when Nomad reports unplaced allocations or cannot return a plan. A controller can also require an [OPA decision](examples/opa).

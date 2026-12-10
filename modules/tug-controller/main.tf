@@ -49,6 +49,8 @@ resource "nomad_job" "tug" {
     oidc_allowed_groups     = var.oidc_allowed_groups
     oidc_secret_path        = var.oidc_secret_path
     oidc_base_url           = var.oidc_base_url
+    admission_json          = var.admission_json
+    artifact_pins           = var.artifact_pins
     opa_decision_url        = var.opa_decision_url
     projects_hcl            = var.projects_hcl
     cpu                     = var.cpu

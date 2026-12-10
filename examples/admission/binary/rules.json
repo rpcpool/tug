@@ -1,0 +1,85 @@
+{
+  "mutations": [
+    {
+      "match": {
+        "namespace": "default",
+        "job": "verify-binary",
+        "group": "main"
+      },
+      "patch": [
+        {
+          "op": "test",
+          "path": "/Tasks/0/Name",
+          "value": "gitsign"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Driver",
+          "value": "exec"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/User",
+          "value": "nobody"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Config/command",
+          "value": "local/gitsign"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Config/args",
+          "value": [
+            "--version"
+          ]
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Artifacts/0/GetterSource",
+          "value": "https://github.com/sigstore/gitsign/releases/download/v0.18.0/gitsign_0.18.0_linux_amd64"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Artifacts/0/RelativeDest",
+          "value": "local/gitsign"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Artifacts/0/GetterMode",
+          "value": "file"
+        },
+        {
+          "op": "test",
+          "path": "/Tasks/0/Artifacts/0/Chown",
+          "value": true
+        },
+        {
+          "op": "add",
+          "path": "/Tasks/0/Artifacts/-",
+          "value": {
+            "GetterSource": "https://github.com/sigstore/gitsign/releases/download/v0.18.0/gitsign_0.18.0_linux_amd64.bundle",
+            "RelativeDest": "local/gitsign.bundle",
+            "GetterMode": "file",
+            "Chown": true
+          }
+        },
+        {
+          "op": "replace",
+          "path": "/Tasks/0/Config/command",
+          "value": "/bin/sh"
+        },
+        {
+          "op": "replace",
+          "path": "/Tasks/0/Config/args",
+          "value": [
+            "-ec",
+            "/usr/bin/env -i /usr/local/bin/cosign verify-blob --trusted-root /etc/sigstore/trusted_root.json --bundle ./local/gitsign.bundle --certificate-identity https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com ./local/gitsign\n/bin/chmod 0500 ./local/gitsign\nexec ./local/gitsign \"$@\"",
+            "verify-gitsign",
+            "--version"
+          ]
+        }
+      ]
+    }
+  ]
+}

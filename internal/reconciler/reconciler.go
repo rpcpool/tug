@@ -3,6 +3,7 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/hashicorp/nomad/api"
+	"github.com/rpcpool/triton/internal/admission"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/manifest"
 	"github.com/rpcpool/triton/internal/operator"
 	"github.com/rpcpool/triton/internal/spec"
@@ -219,23 +222,24 @@ type DiffEntry struct {
 
 // PlanReport summarizes the result of comparing an Application's desired manifests against Nomad.
 type PlanReport struct {
-	dryRun         bool
-	waitFinalWave  bool
-	waitingRollout string
-	rolloutStarted bool
-	hookRun        string
-	hooks          []store.HookStatus
-	waitingHook    string
-	waitingWave    *int
-	previous       *store.ApplicationStatus
-	Application    spec.Application
-	Revision       string
-	Bundle         *manifest.Bundle
-	Entries        []DiffEntry
-	Orphaned       []store.ResourceRef
-	SyncStatus     store.SyncStatusCode
-	HealthStatus   store.HealthStatusCode
-	CheckHooks     bool
+	dryRun             bool
+	waitFinalWave      bool
+	waitingRollout     string
+	rolloutStarted     bool
+	rolloutFingerprint string
+	hookRun            string
+	hooks              []store.HookStatus
+	waitingHook        string
+	waitingWave        *int
+	previous           *store.ApplicationStatus
+	Application        spec.Application
+	Revision           string
+	Bundle             *manifest.Bundle
+	Entries            []DiffEntry
+	Orphaned           []store.ResourceRef
+	SyncStatus         store.SyncStatusCode
+	HealthStatus       store.HealthStatusCode
+	CheckHooks         bool
 }
 
 // ApplicationReconciler reconciles tug Applications by fetching desired manifests
@@ -253,6 +257,8 @@ type ApplicationReconciler struct {
 	Logger           *slog.Logger
 	Projects         spec.ProjectPolicy
 	JobPolicy        JobPolicy
+	ArtifactPins     jobpins.Pins
+	Admission        admission.Config
 	applicationLocks [64]sync.Mutex
 	rolloutMu        sync.Mutex
 
@@ -324,11 +330,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 	if pending != nil {
 		options.manual = true
 		options.operationID = pending.ID
-		options.configuration = pending.Configuration
+		options.hookConfiguration = ConfigurationDigest(*app)
 		applied.Source.TargetRevision = pending.Revision
 		if !r.allowsPending(*app, pending) {
 			err = ErrOperationDenied
-		} else if ConfigurationDigest(*app) != pending.Configuration {
+		} else if r.ConfigurationDigest(*app) != pending.Configuration {
 			err = fmt.Errorf("application configuration changed since sync was requested")
 		} else if time.Since(pending.RequestedAt)-pending.PausedFor > manualSyncTimeout {
 			err = fmt.Errorf("deployment exceeded the %s sync deadline", manualSyncTimeout)
@@ -414,9 +420,9 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 	}
 	status.HookRun, status.Hooks = report.hookRun, report.hooks
 	if app.Rollout != nil {
-		status.RolloutFingerprint = app.Rollout.Fingerprint
+		status.RolloutFingerprint = report.rolloutFingerprint
 		status.RolloutStarted = report.rolloutStarted
-		if previous != nil && previous.RolloutRevision == report.Revision && previous.RolloutFingerprint == app.Rollout.Fingerprint {
+		if previous != nil && previous.RolloutRevision == report.Revision && previous.RolloutFingerprint == report.rolloutFingerprint {
 			status.RolloutStarted = status.RolloutStarted || previous.RolloutStarted
 		}
 	}
@@ -568,9 +574,12 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 	bundle, err := manifest.LoadDir(checkout.ManifestDir, manifest.LoaderOptions{
 		DefaultNamespace:       app.Destination.Namespace,
 		DefaultRegion:          region,
+		Project:                app.Project,
 		JobParser:              fallbackParser,
 		JobParserWithVariables: variableParser,
 		Variables:              app.Source.Variables,
+		ArtifactPins:           r.ArtifactPins,
+		Admission:              r.Admission,
 	})
 	checkout.Release()
 	if err != nil {
@@ -618,7 +627,19 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		SyncStatus:   store.SyncStatusSynced,
 		HealthStatus: store.HealthStatusHealthy,
 		previous:     prevStatus,
-		CheckHooks:   len(bundle.Hooks) > 0 && r.jobChecksRequired(app),
+		CheckHooks: slices.ContainsFunc(bundle.Hooks, func(hook manifest.HookManifest) bool {
+			target := admission.Context{Project: app.Project, Namespace: *hook.Job.Namespace}
+			return r.jobPlanRequired(app) || r.Admission.ChecksJobImages(target, hook.Job)
+		}),
+	}
+	if app.Rollout != nil {
+		report.rolloutFingerprint = app.Rollout.Fingerprint
+		if pins := r.ArtifactPins.Digest(); pins != "" {
+			report.rolloutFingerprint += "/" + pins
+		}
+		if digest := r.Admission.Digest(); digest != "" {
+			report.rolloutFingerprint += "/admission/" + digest
+		}
 	}
 	report.waitFinalWave = options.manual || app.Rollout != nil || len(bundle.Hooks) > 0
 
@@ -655,7 +676,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		report.hookRun, report.hooks = prevStatus.HookRun, prevStatus.Hooks
 	}
 	if shouldApply && len(bundle.Hooks) > 0 {
-		digest := options.configuration
+		digest := options.hookConfiguration
 		if digest == "" {
 			digest = ConfigurationDigest(app)
 		}
@@ -754,7 +775,8 @@ func isOwnedByApp(meta map[string]string, app spec.Application) bool {
 	return meta[MetaManagedBy] == MetaManagedByValue && meta[MetaApp] == app.Name && meta[MetaAppNamespace] == app.Namespace
 }
 
-func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Application, revision string, jm manifest.JobManifest, apply, preview bool, previous *store.ApplicationStatus) (DiffEntry, error) {
+// reconcileJob enters and returns with resourceWriteMu held. Image verification runs with it released.
+func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Application, revision string, jm manifest.JobManifest, apply, preview bool, previous *store.ApplicationStatus, verifyImages jobImageVerifier) (DiffEntry, error) {
 	desired := cloneJob(jm.Job)
 	desired.Meta = stampOwnershipMeta(desired.Meta, app, revision)
 
@@ -788,26 +810,36 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 
 	wOpts := (&api.WriteOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
 	qOpts := (&api.QueryOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
-	liveJob, _, infoErr := jobs.Info(jobID, qOpts)
-	if infoErr != nil && !isNotFoundErr(infoErr) {
-		return DiffEntry{}, fmt.Errorf("query job %s/%s: %w", ns, jobID, infoErr)
-	}
-	owned := false
-	if liveJob != nil {
-		if !desiredPool && liveJob.NodePool != nil && *liveJob.NodePool != "" {
-			ref.NodePool = *liveJob.NodePool
+	lookup := func() (*api.Job, error) {
+		live, _, err := jobs.Info(jobID, qOpts)
+		if err != nil && !isNotFoundErr(err) {
+			return nil, fmt.Errorf("query job %s/%s: %w", ns, jobID, err)
 		}
-		ref.CreateIndex = indexValue(liveJob.CreateIndex)
-		ownership := r.determineOwnership(ctx, app, previous, ref, ref.CreateIndex, liveJob.Meta, true)
-		if ownership.conflict != nil {
-			return ownershipConflict(ref, ownership.conflict, apply)
-		}
-		owned = ownership.owned
+		return live, nil
 	}
+	observeOwnership := func(live *api.Job) ownershipState {
+		if live == nil {
+			return ownershipState{}
+		}
+		if !desiredPool && live.NodePool != nil && *live.NodePool != "" {
+			ref.NodePool = *live.NodePool
+		}
+		ref.CreateIndex = indexValue(live.CreateIndex)
+		return r.determineOwnership(ctx, app, previous, ref, ref.CreateIndex, live.Meta, true)
+	}
+	liveJob, err := lookup()
+	if err != nil {
+		return DiffEntry{}, err
+	}
+	ownership := observeOwnership(liveJob)
+	if ownership.conflict != nil {
+		return ownershipConflict(ref, ownership.conflict, apply)
+	}
+	owned := ownership.owned
 
 	planResp, _, err := jobs.Plan(desired, true, wOpts)
 	if err != nil {
-		if r.jobChecksRequired(app) {
+		if r.jobPlanRequired(app) {
 			ref.Sync, ref.Health = store.SyncStatusOutOfSync, store.HealthStatusUnknown
 			entry := DiffEntry{
 				Resource: ref, Drifted: true, owned: owned, Blocked: true,
@@ -832,12 +864,38 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 	details := "in sync"
 	if drifted {
 		details = summarizeJobDiff(planResp)
+		var verifyUnlocked jobImageVerifier
 		if apply || preview {
-			r.checkJob(ctx, app, &entry, desired, planResp)
+			target := admission.Context{Project: app.Project, Namespace: ns}
+			if r.Admission.ChecksJobImages(target, desired) {
+				verifyUnlocked = func(ctx context.Context, target admission.Context, job *api.Job) error {
+					r.resourceWriteMu.Unlock()
+					defer r.resourceWriteMu.Lock()
+					return verifyImages(ctx, target, job)
+				}
+			}
+			r.checkJob(ctx, app, &entry, desired, planResp, verifyUnlocked)
 		}
 		if apply {
 			if err := entry.validationError(); err != nil {
 				return entry, err
+			}
+			if verifyUnlocked != nil {
+				if err := ctx.Err(); err != nil {
+					return DiffEntry{}, err
+				}
+				current, err := lookup()
+				if err != nil {
+					return DiffEntry{}, err
+				}
+				currentOwnership := observeOwnership(current)
+				if currentOwnership.conflict != nil {
+					return ownershipConflict(ref, currentOwnership.conflict, apply)
+				}
+				if owned != currentOwnership.owned || !sameJobObservation(liveJob, current) {
+					return DiffEntry{}, fmt.Errorf("job %s/%s changed during image verification; retry reconciliation", ns, jobID)
+				}
+				liveJob = current
 			}
 			reg, regErr := r.registerOwnedJob(desired, liveJob, wOpts)
 			if regErr != nil {
@@ -865,6 +923,17 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 	ref.Message = details
 	entry.Resource, entry.owned, entry.Details = ref, owned, details
 	return entry, nil
+}
+
+func sameJobObservation(observed, current *api.Job) bool {
+	if observed == nil || current == nil {
+		return observed == current
+	}
+	left, right := indexValue(observed.JobModifyIndex), indexValue(current.JobModifyIndex)
+	if left == 0 || right == 0 {
+		return reflect.DeepEqual(observed, current)
+	}
+	return left == right && indexValue(observed.CreateIndex) == indexValue(current.CreateIndex)
 }
 
 func jobDiffHasChanges(plan *api.JobPlanResponse) bool {
@@ -1377,8 +1446,8 @@ func (r *ApplicationReconciler) recordErrorStatus(ctx context.Context, app spec.
 		st.InventoryDigest = prev.InventoryDigest
 	}
 	if report != nil {
-		if app.Rollout != nil && (st.RolloutRevision != report.Revision || st.RolloutFingerprint != app.Rollout.Fingerprint) {
-			st.RolloutFingerprint = app.Rollout.Fingerprint
+		if app.Rollout != nil && (st.RolloutRevision != report.Revision || st.RolloutFingerprint != report.rolloutFingerprint) {
+			st.RolloutFingerprint = report.rolloutFingerprint
 			st.RolloutStarted = report.rolloutStarted
 		}
 		st.RolloutRevision = report.Revision
@@ -1398,7 +1467,9 @@ func cloneJob(in *api.Job) *api.Job {
 	}
 	b, _ := json.Marshal(in)
 	var out api.Job
-	_ = json.Unmarshal(b, &out)
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	_ = decoder.Decode(&out)
 	return &out
 }
 

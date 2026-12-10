@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/nomad/api"
+	"github.com/rpcpool/triton/internal/admission"
 	"github.com/rpcpool/triton/internal/spec"
 )
 
@@ -87,15 +88,17 @@ func (f PlacementFinding) Summary() string {
 	return strings.Join(pieces, "; ")
 }
 
-func (r *ApplicationReconciler) jobChecksRequired(app spec.Application) bool {
+func (r *ApplicationReconciler) jobPlanRequired(app spec.Application) bool {
 	return r.JobPolicy != nil || r.Projects.RequiresPlacement(app)
 }
 
+type jobImageVerifier func(context.Context, admission.Context, *api.Job) error
+
 // checkJob only runs for prospective registrations. An unchanged job may have
 // historical scheduler failures that are unrelated to this deployment.
-func (r *ApplicationReconciler) checkJob(ctx context.Context, app spec.Application, entry *DiffEntry, job *api.Job, plan *api.JobPlanResponse) {
+func (r *ApplicationReconciler) checkJob(ctx context.Context, app spec.Application, entry *DiffEntry, job *api.Job, plan *api.JobPlanResponse, verifyImages jobImageVerifier) {
 	requirePlacement := r.Projects.RequiresPlacement(app)
-	if plan == nil && r.jobChecksRequired(app) {
+	if plan == nil && r.jobPlanRequired(app) {
 		entry.Blocked = true
 		entry.ValidationMessage = "Nomad did not return a job plan"
 		return
@@ -104,6 +107,17 @@ func (r *ApplicationReconciler) checkJob(ctx context.Context, app spec.Applicati
 	if requirePlacement && len(entry.Placement) > 0 {
 		entry.Blocked = true
 		entry.ValidationMessage = "Project requires a feasible Nomad placement"
+	}
+	if verifyImages != nil {
+		target := admission.Context{Project: app.Project, Namespace: entry.Resource.Namespace}
+		// Match the declared hook ID before Tug assigns a per-run Nomad ID.
+		admitted := *job
+		admitted.ID = &entry.Resource.Name
+		if err := verifyImages(ctx, target, &admitted); err != nil {
+			entry.Blocked = true
+			entry.ValidationMessage = err.Error()
+			return
+		}
 	}
 	if r.JobPolicy == nil {
 		return

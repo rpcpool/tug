@@ -32,7 +32,7 @@ func (r *ApplicationReconciler) authorizeRollout(ctx context.Context, app spec.A
 		if status.RolloutControl.Holds(report.Revision) {
 			held[status.DestinationRegion] = status.RolloutControl.State
 		}
-		if status.RolloutRevision == report.Revision && status.RolloutFingerprint == app.Rollout.Fingerprint {
+		if status.RolloutRevision == report.Revision && status.RolloutFingerprint == report.rolloutFingerprint {
 			byRegion[status.DestinationRegion] = status
 		}
 	}
@@ -87,7 +87,7 @@ func (r *ApplicationReconciler) authorizeRollout(ctx context.Context, app spec.A
 			status.Namespace, status.Application, status.Project = app.Namespace, app.Name, app.Project
 			status.RegionalDeployment, status.DestinationRegion, status.DestinationNamespace = app.RegionalDeployment, region, app.Destination.Namespace
 			status.ApplicationSet = ""
-			status.RolloutRevision, status.RolloutFingerprint, status.RolloutStarted = report.Revision, app.Rollout.Fingerprint, true
+			status.RolloutRevision, status.RolloutFingerprint, status.RolloutStarted = report.Revision, report.rolloutFingerprint, true
 			status.SyncStatus, status.HealthStatus = store.SyncStatusOutOfSync, store.HealthStatusProgressing
 			if err := r.Store.PutStatus(ctx, status); err != nil {
 				return err
