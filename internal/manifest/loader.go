@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/admission"
+	"github.com/rpcpool/triton/internal/jobblobs"
 	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/store"
 	"gopkg.in/yaml.v3"
@@ -92,6 +93,7 @@ type LoaderOptions struct {
 	JobParserWithVariables func(*api.JobsParseRequest) (*api.Job, error)
 	ArtifactPins           jobpins.Pins
 	Admission              admission.Config
+	BinaryVerification     jobblobs.Config
 }
 
 // LoadDir walks dir, parses all supported Nomad manifests, and computes a
@@ -323,6 +325,9 @@ func parseJobFile(path string, opts LoaderOptions) (*JobManifest, error) {
 		return nil, fmt.Errorf("admit job in %s: %w", path, err)
 	}
 	opts.ArtifactPins.Apply(job)
+	if err := opts.BinaryVerification.Apply(job); err != nil {
+		return nil, fmt.Errorf("configure binary verification in %s: %w", path, err)
+	}
 	hash, err := canonicalHash(job)
 	if err != nil {
 		return nil, fmt.Errorf("hash job %s: %w", path, err)

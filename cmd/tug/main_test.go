@@ -59,6 +59,20 @@ func TestAdmissionFileRejectsEmptyConfiguration(t *testing.T) {
 	}
 }
 
+func TestBinaryVerificationRejectsInvalidConfiguration(t *testing.T) {
+	t.Setenv("TUG_ARTIFACT_PINS", "")
+	t.Setenv("TUG_ADMISSION_FILE", "")
+	t.Setenv("TUG_BINARY_VERIFICATION", "invalid JSON")
+	for _, command := range []string{"controller", "diff"} {
+		t.Run(command, func(t *testing.T) {
+			err := run([]string{command}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "--binary-verification") {
+				t.Fatalf("expected a binary verification configuration error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestStatusEndpointAndCLISubcommand(t *testing.T) {
 	mgr, err := operator.NewManager(operator.ManagerOptions{})
 	if err != nil {

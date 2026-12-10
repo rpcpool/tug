@@ -67,6 +67,14 @@ The `cosign_images` list sets image signature requirements for matched task grou
 
 See the [downloaded binary and container image examples](examples/admission) for sample rules and jobs.
 
+### Downloaded binary verification
+
+Set `TUG_BINARY_VERIFICATION` or pass `--binary-verification` with a trusted JSON object that defines the Cosign `image` and named `signers`. Pin the verifier image by digest. Each signer specifies `certificate_identity` or `certificate_identity_regexp` and a `certificate_oidc_issuer`. The Nomad controller module accepts the same settings through `binary_verification`. Pass the controller's settings to `tug diff` to preview the resulting job.
+
+A job opts in by setting the `tug.sigstore` metadata value to a JSON array. Each entry selects an `exec` task by `group` and `task` and supplies `binary_path`, `bundle_path`, `sha256`, and a configured `signer` name. Select a main task without a lifecycle hook. Declare both files as `mode = "file"` artifacts with literal URLs and destinations under `local/`. Set the task's `config.command` to the binary path. Use 64 lowercase hexadecimal characters for `sha256`. The job selects a signer by name from the controller's trusted policy.
+
+Tug adds a Docker prestart task for each allocation. It verifies a separate download of the binary against its Sigstore bundle. Both binary downloads use the same SHA-256 checksum. Before every start, the workload checks its own copy against that checksum and then executes it with the original arguments. Verification failure holds the workload. Image admission rules that cover the task group also apply to the verifier image. See the [Gitsign example](examples/binary-verification) for the controller configuration and jobspec.
+
 ### Shared artifact pins
 
 Set `TUG_ARTIFACT_PINS` or pass `--artifact-pins` to manage release artifact versions in one place. The value is a JSON array of pins. Each pin matches a literal HTTPS release prefix followed by one version segment and an exact asset name. Tug replaces the version segment and sets Nomad's artifact SHA-256 checksum before planning and registering the job. This applies to HCL and JSON jobs, including deployment hooks.

@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/admission"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/jobblobs"
 	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/manifest"
 	"github.com/rpcpool/triton/internal/operator"
@@ -247,20 +248,21 @@ type PlanReport struct {
 // automated sync or self-healing is enabled, pruning removed resources when
 // prune is enabled, and recording compact status in StatusStore.
 type ApplicationReconciler struct {
-	resourceWriteMu  sync.Mutex
-	resourceClaims   map[string]resourceClaim
-	Apps             ApplicationProvider
-	Fetcher          git.Fetcher
-	Nomad            NomadBackend
-	Store            store.StatusStore
-	Audit            store.AuditStore
-	Logger           *slog.Logger
-	Projects         spec.ProjectPolicy
-	JobPolicy        JobPolicy
-	ArtifactPins     jobpins.Pins
-	Admission        admission.Config
-	applicationLocks [64]sync.Mutex
-	rolloutMu        sync.Mutex
+	resourceWriteMu    sync.Mutex
+	resourceClaims     map[string]resourceClaim
+	Apps               ApplicationProvider
+	Fetcher            git.Fetcher
+	Nomad              NomadBackend
+	Store              store.StatusStore
+	Audit              store.AuditStore
+	Logger             *slog.Logger
+	Projects           spec.ProjectPolicy
+	JobPolicy          JobPolicy
+	ArtifactPins       jobpins.Pins
+	Admission          admission.Config
+	BinaryVerification jobblobs.Config
+	applicationLocks   [64]sync.Mutex
+	rolloutMu          sync.Mutex
 
 	ownerMu        sync.RWMutex
 	resourceOwners map[string]operator.Key
@@ -580,6 +582,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		Variables:              app.Source.Variables,
 		ArtifactPins:           r.ArtifactPins,
 		Admission:              r.Admission,
+		BinaryVerification:     r.BinaryVerification,
 	})
 	checkout.Release()
 	if err != nil {
@@ -639,6 +642,9 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		}
 		if digest := r.Admission.Digest(); digest != "" {
 			report.rolloutFingerprint += "/admission/" + digest
+		}
+		if digest := r.BinaryVerification.Digest(); digest != "" {
+			report.rolloutFingerprint += "/binary-verification/" + digest
 		}
 	}
 	report.waitFinalWave = options.manual || app.Rollout != nil || len(bundle.Hooks) > 0

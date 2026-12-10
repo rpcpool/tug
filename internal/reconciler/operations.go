@@ -59,27 +59,28 @@ func (r *ApplicationReconciler) recordAudit(ctx context.Context, app spec.Applic
 
 // ConfigurationDigest hashes the application without controller admission settings.
 func ConfigurationDigest(app spec.Application) string {
-	return configurationDigest(app, "", "")
+	return configurationDigest(app, "", "", "")
 }
 
 // ConfigurationDigest ties a preview and manual operation to the effective configuration.
 func (r *ApplicationReconciler) ConfigurationDigest(app spec.Application) string {
-	return configurationDigest(app, r.ArtifactPins.Digest(), r.Admission.Digest())
+	return configurationDigest(app, r.ArtifactPins.Digest(), r.Admission.Digest(), r.BinaryVerification.Digest())
 }
 
-func configurationDigest(app spec.Application, pinsDigest, admissionDigest string) string {
+func configurationDigest(app spec.Application, pinsDigest, admissionDigest, binaryVerificationDigest string) string {
 	app.ApplyDefaults()
 	rollout := ""
 	if app.Rollout != nil {
 		rollout = app.Rollout.Fingerprint
 	}
 	data, _ := json.Marshal(struct {
-		App            spec.Application
-		Rollout        string
-		ApplicationSet string `json:",omitempty"`
-		ArtifactPins   string `json:",omitempty"`
-		Admission      string `json:",omitempty"`
-	}{app, rollout, app.ApplicationSet, pinsDigest, admissionDigest})
+		App                spec.Application
+		Rollout            string
+		ApplicationSet     string `json:",omitempty"`
+		ArtifactPins       string `json:",omitempty"`
+		Admission          string `json:",omitempty"`
+		BinaryVerification string `json:",omitempty"`
+	}{app, rollout, app.ApplicationSet, pinsDigest, admissionDigest, binaryVerificationDigest})
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }
