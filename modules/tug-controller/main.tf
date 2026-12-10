@@ -15,15 +15,6 @@ terraform {
 
 locals {
   nomad_event_namespaces = [for namespace in var.nomad_event_namespaces : try(trimspace(namespace), "")]
-
-  binary_verification_json = var.binary_verification == null ? "" : jsonencode({
-    image = var.binary_verification.image
-    signers = {
-      for name, signer in var.binary_verification.signers : name => {
-        for field, value in signer : field => value if value != null
-      }
-    }
-  })
 }
 
 resource "nomad_job" "tug" {
@@ -60,7 +51,6 @@ resource "nomad_job" "tug" {
     oidc_base_url           = var.oidc_base_url
     admission_json          = var.admission_json
     artifact_pins           = var.artifact_pins
-    binary_verification     = local.binary_verification_json
     opa_decision_url        = var.opa_decision_url
     projects_hcl            = var.projects_hcl
     cpu                     = var.cpu

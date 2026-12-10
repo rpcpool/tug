@@ -61,19 +61,13 @@ Tug supports Nomad jobs, namespaces, quotas, CSI volumes, and variables. See [ex
 
 Use `--admission-file` or `TUG_ADMISSION_FILE` to load trusted JSON admission rules at startup. Set `admission_json` when deploying through the Nomad controller module. Use the same rules with `tug diff`. To update the rules, redeploy the controller.
 
-The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Omit a field to match any value. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Use `job_meta_keys` to require specific job metadata keys. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+
+Set each mutation's `patch` to a JSON array or its `patch_template` to a Go text template that renders a JSON patch array. A template can read `.Job`, `.Group`, and `.Context`. `.Job` contains the original job and `.Group` reflects earlier mutations to that task group. Both use Nomad API field names. `.Context` contains the Application's `Project` and the job's `Namespace`. Use `json` to encode values in the patch, `fromJSON` to parse structured metadata, `regexMatch` to check a string, `sha256sum` to hash a string, or `fail` to stop reconciliation with an error. Keep templates in trusted controller configuration and treat jobspec values as data. See the [Gitsign example](examples/binary-verification) for an opt-in patch template that injects a verifier task.
 
 The `cosign_images` list sets image signature requirements for matched task groups. Selected Docker and Podman tasks must specify images from a configured registry prefix by SHA-256 digest. This includes generated Connect sidecars and gateways, which require a literal digest-pinned image reference in `connect.sidecar_task.config.image`. Tug verifies each digest against the signer identity and OIDC issuer in every matching rule when it plans a registration, including deployment hooks. Signature failure blocks submission. Install a trusted `cosign` executable on Tug's `PATH` to enable image verification.
 
 See the [downloaded binary and container image examples](examples/admission) for sample rules and jobs.
-
-### Downloaded binary verification
-
-Set `TUG_BINARY_VERIFICATION` or pass `--binary-verification` with a trusted JSON object that defines the Cosign `image` and named `signers`. Pin the verifier image by digest. Each signer specifies `certificate_identity` or `certificate_identity_regexp` and a `certificate_oidc_issuer`. The Nomad controller module accepts the same settings through `binary_verification`. Pass the controller's settings to `tug diff` to preview the resulting job.
-
-A job opts in by setting the `tug.sigstore` metadata value to a JSON array. Each entry selects an `exec` task by `group` and `task` and supplies `binary_path`, `bundle_path`, `sha256`, and a configured `signer` name. Select a main task without a lifecycle hook. Declare both files as `mode = "file"` artifacts with literal URLs and destinations under `local/`. Set the task's `config.command` to the binary path. Use 64 lowercase hexadecimal characters for `sha256`. The job selects a signer by name from the controller's trusted policy.
-
-Tug adds a Docker prestart task for each allocation. It verifies a separate download of the binary against its Sigstore bundle. Both binary downloads use the same SHA-256 checksum. Before every start, the workload checks its own copy against that checksum and then executes it with the original arguments. Verification failure holds the workload. Image admission rules that cover the task group also apply to the verifier image. See the [Gitsign example](examples/binary-verification) for the controller configuration and jobspec.
 
 ### Shared artifact pins
 

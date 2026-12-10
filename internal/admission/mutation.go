@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/hashicorp/nomad/api"
@@ -61,8 +62,15 @@ func (c Config) Apply(ctx Context, job *api.Job) error {
 		return nil
 	}
 	var groups []*api.TaskGroup
+	sourceJob := sync.OnceValues(func() (any, error) {
+		raw, err := json.Marshal(job)
+		if err != nil {
+			return nil, err
+		}
+		return decodeTemplateValue(raw)
+	})
 	for i, group := range job.TaskGroups {
-		updated, err := c.applyGroup(ctx, job, group)
+		updated, err := c.applyGroup(ctx, job, group, sourceJob)
 		if err != nil {
 			return fmt.Errorf("admission job %q group %q: %w", pointerValue(job.ID), pointerValue(group.Name), err)
 		}
@@ -86,10 +94,11 @@ func pointerValue(value *string) string {
 	return *value
 }
 
-func (c Config) applyGroup(ctx Context, job *api.Job, group *api.TaskGroup) (*api.TaskGroup, error) {
+func (c Config) applyGroup(ctx Context, job *api.Job, group *api.TaskGroup, sourceJob func() (any, error)) (*api.TaskGroup, error) {
 	var data []byte
+	applied := false
 	for i, rule := range c.mutations {
-		if len(rule.patch) == 0 || !rule.match.Matches(ctx, job, group) {
+		if (rule.template == nil && len(rule.patch) == 0) || !rule.match.Matches(ctx, job, group) {
 			continue
 		}
 		var err error
@@ -99,12 +108,20 @@ func (c Config) applyGroup(ctx Context, job *api.Job, group *api.TaskGroup) (*ap
 				return nil, fmt.Errorf("encode task group: %w", err)
 			}
 		}
-		data, err = rule.patch.ApplyWithOptions(data, &jsonpatch.ApplyOptions{})
+		patch, err := rule.render(ctx, sourceJob, data)
 		if err != nil {
 			return nil, fmt.Errorf("mutation %d: %w", i+1, err)
 		}
+		if len(patch) == 0 {
+			continue
+		}
+		data, err = patch.ApplyWithOptions(data, &jsonpatch.ApplyOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("mutation %d: %w", i+1, err)
+		}
+		applied = true
 	}
-	if data == nil {
+	if !applied {
 		return group, nil
 	}
 	var updated *api.TaskGroup
@@ -120,8 +137,10 @@ func (c Config) applyGroup(ctx Context, job *api.Job, group *api.TaskGroup) (*ap
 }
 
 // Keep exact numbers in untyped Nomad driver and scaling configuration.
-var driverValues = jsonv2.UnmarshalFunc(func(raw []byte, value *any) error {
+var driverValues = jsonv2.UnmarshalFunc(decodeExactJSON)
+
+func decodeExactJSON(raw []byte, value *any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	return decoder.Decode(value)
-})
+}

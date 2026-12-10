@@ -118,10 +118,6 @@ job ${jsonencode(job_id)} {
 %{ if length(artifact_pins) > 0 ~}
         TUG_ARTIFACT_PINS        = ${jsonencode(jsonencode(artifact_pins))}
 %{ endif ~}
-%{ if binary_verification != "" ~}
-        # Keep signer expressions literal through jobspec and task interpolation.
-        TUG_BINARY_VERIFICATION = ${jsonencode(replace(replace(binary_verification, "$", "\\u0024"), "%", "\\u0025"))}
-%{ endif ~}
 %{ if opa_decision_url != "" ~}
         TUG_OPA_DECISION_URL    = ${jsonencode(opa_decision_url)}
 %{ endif ~}

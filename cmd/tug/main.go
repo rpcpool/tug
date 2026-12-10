@@ -25,7 +25,6 @@ import (
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/git"
-	"github.com/rpcpool/triton/internal/jobblobs"
 	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/jobpolicy"
 	"github.com/rpcpool/triton/internal/operator"
@@ -216,7 +215,6 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	webhookSecret := fs.String("webhook-secret", envOr("TUG_WEBHOOK_SECRET", ""), "Optional shared secret for verifying Git push webhook signatures/tokens")
 	admissionFile := fs.String("admission-file", os.Getenv("TUG_ADMISSION_FILE"), "Trusted Nomad admission rules JSON file")
 	artifactPins := fs.String("artifact-pins", os.Getenv("TUG_ARTIFACT_PINS"), "JSON list of release artifact pins")
-	binaryVerification := fs.String("binary-verification", os.Getenv("TUG_BINARY_VERIFICATION"), "Trusted JSON configuration for downloaded binary verification")
 	opaDecisionURL := fs.String("opa-decision-url", os.Getenv("TUG_OPA_DECISION_URL"), "Optional OPA Data API URL for Nomad job decisions")
 
 	if err := fs.Parse(args); err != nil {
@@ -229,10 +227,6 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	pins, err := jobpins.Parse(*artifactPins)
 	if err != nil {
 		return fmt.Errorf("--artifact-pins: %w", err)
-	}
-	binaryConfig, err := jobblobs.Parse(*binaryVerification)
-	if err != nil {
-		return fmt.Errorf("--binary-verification: %w", err)
 	}
 	var jobPolicy reconciler.JobPolicy
 	if *opaDecisionURL != "" {
@@ -321,7 +315,6 @@ func runController(args []string, stdout, stderr io.Writer) error {
 	appRec.Audit = auditStore
 	appRec.Admission = admissionConfig
 	appRec.ArtifactPins = pins
-	appRec.BinaryVerification = binaryConfig
 	appRec.JobPolicy = jobPolicy
 
 	// Sources:
@@ -571,7 +564,6 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	jobRegions := fs.String("nomad-job-regions", os.Getenv("TUG_NOMAD_JOB_REGIONS"), "JSON addresses and token file paths for regional Nomad job operations")
 	admissionFile := fs.String("admission-file", os.Getenv("TUG_ADMISSION_FILE"), "Trusted Nomad admission rules JSON file")
 	artifactPins := fs.String("artifact-pins", os.Getenv("TUG_ARTIFACT_PINS"), "JSON list of release artifact pins")
-	binaryVerification := fs.String("binary-verification", os.Getenv("TUG_BINARY_VERIFICATION"), "Trusted JSON configuration for downloaded binary verification")
 	cacheDir := fs.String("cache-dir", envOr("TUG_CACHE_DIR", ""), "Local directory for Git worktree cache")
 	exitCode := fs.Bool("exit-code", false, "Return non-zero error when Application is OutOfSync")
 
@@ -585,10 +577,6 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	pins, err := jobpins.Parse(*artifactPins)
 	if err != nil {
 		return fmt.Errorf("--artifact-pins: %w", err)
-	}
-	binaryConfig, err := jobblobs.Parse(*binaryVerification)
-	if err != nil {
-		return fmt.Errorf("--binary-verification: %w", err)
 	}
 	if *appPath == "" {
 		return errors.New("--app <file/dir> is required")
@@ -630,7 +618,6 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	)
 	rec.Admission = admissionConfig
 	rec.ArtifactPins = pins
-	rec.BinaryVerification = binaryConfig
 
 	anyOutOfSync := false
 	for _, app := range apps {

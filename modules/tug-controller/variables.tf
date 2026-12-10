@@ -161,18 +161,6 @@ variable "artifact_pins" {
   nullable    = false
   description = "Release artifact versions and SHA-256 digests to apply to jobs before planning and registration."
 }
-variable "binary_verification" {
-  type = object({
-    image = string
-    signers = map(object({
-      certificate_identity        = optional(string)
-      certificate_identity_regexp = optional(string)
-      certificate_oidc_issuer     = string
-    }))
-  })
-  default     = null
-  description = "Trusted verifier image and signer policies for downloaded binaries."
-}
 variable "nomad_job_regions" {
   type = map(object({
     address                = string
