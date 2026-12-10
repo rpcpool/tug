@@ -3,6 +3,7 @@ package admission
 import (
 	"context"
 	"errors"
+	"iter"
 	"net"
 	"net/url"
 	"os"
@@ -104,23 +105,101 @@ type imageVerification struct {
 	issuer   string
 }
 
-// ChecksJobImages reports whether any selected group has a container task.
+// ChecksJobImages reports whether any selected group has a declared or generated container image.
 func (c Config) ChecksJobImages(target Context, job *api.Job) bool {
-	if job == nil || len(c.images) == 0 {
-		return false
-	}
-	for _, group := range job.TaskGroups {
-		for _, rule := range c.images {
-			if rule.Match.Matches(target, job, group) && slices.ContainsFunc(group.Tasks, isImageTask) {
-				return true
-			}
-		}
+	for range c.jobImages(target, job) {
+		return true
 	}
 	return false
 }
 
-func isImageTask(task *api.Task) bool {
-	return task != nil && (task.Driver == "docker" || task.Driver == "podman")
+func isImageDriver(driver string) bool {
+	return driver == "docker" || driver == "podman"
+}
+
+type imageCandidate struct {
+	reference string
+	err       error
+}
+
+func (c Config) jobImages(target Context, job *api.Job) iter.Seq2[[]ImageRule, imageCandidate] {
+	return func(yield func([]ImageRule, imageCandidate) bool) {
+		if job == nil || !c.ChecksImages() {
+			return
+		}
+		for _, group := range job.TaskGroups {
+			var rules []ImageRule
+			for _, rule := range c.images {
+				if rule.Match.Matches(target, job, group) {
+					rules = append(rules, rule)
+				}
+			}
+			if len(rules) == 0 {
+				continue
+			}
+			for image := range groupImages(group) {
+				if !yield(rules, image) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func groupImages(group *api.TaskGroup) iter.Seq[imageCandidate] {
+	return func(yield func(imageCandidate) bool) {
+		declaredConnectTask := slices.ContainsFunc(group.Tasks, isDeclaredConnectTask)
+		for _, service := range group.Services {
+			if service == nil || service.Connect == nil {
+				continue
+			}
+			connect := service.Connect
+			if connect.SidecarService == nil && (connect.Native || connect.Gateway == nil) {
+				continue
+			}
+			if declaredConnectTask {
+				yield(imageCandidate{err: errors.New("cannot determine Connect task images with predeclared proxy or gateway tasks; configure them through connect.sidecar_task")})
+				return
+			}
+			override := connect.SidecarTask
+			if override != nil && override.Driver != "" && !isImageDriver(override.Driver) {
+				continue
+			}
+			// Nomad defaults to Docker or Podman and resolves the Envoy image on the client.
+			image := ""
+			if override != nil {
+				image, _ = override.Config["image"].(string)
+			}
+			if image == "" || strings.Contains(image, "${") {
+				yield(imageCandidate{err: errors.New("Connect sidecar or gateway requires a literal digest-pinned image in connect.sidecar_task.config.image")})
+				return
+			}
+			if !yield(imageCandidate{reference: image}) {
+				return
+			}
+		}
+		for _, task := range group.Tasks {
+			if task != nil && isImageDriver(task.Driver) {
+				image, _ := task.Config["image"].(string)
+				if !yield(imageCandidate{reference: image}) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func isDeclaredConnectTask(task *api.Task) bool {
+	if task == nil {
+		return false
+	}
+	kind, name, _ := strings.Cut(task.Kind, ":")
+	switch kind {
+	case "connect-proxy", "connect-ingress", "connect-terminating", "connect-mesh":
+		return name != ""
+	default:
+		return false
+	}
 }
 
 // VerifyImages requires an authorized image and signature for each container task in selected groups.
@@ -135,45 +214,34 @@ func (c Config) verifyImages(ctx context.Context, target Context, job *api.Job, 
 	ctx, cancel := context.WithTimeout(ctx, imageVerificationTimeout)
 	defer cancel()
 	verified := make(map[imageVerification]struct{})
-	for _, group := range job.TaskGroups {
-		var rules []ImageRule
-		for _, rule := range c.images {
-			if rule.Match.Matches(target, job, group) {
-				rules = append(rules, rule)
-			}
+	for rules, candidate := range c.jobImages(target, job) {
+		if candidate.err != nil {
+			return candidate.err
 		}
-		if len(rules) == 0 {
-			continue
-		}
-		for _, task := range group.Tasks {
-			if !isImageTask(task) {
+		image := candidate.reference
+		matched := false
+		for _, rule := range rules {
+			if !strings.HasPrefix(image, rule.ImagePrefix) {
 				continue
 			}
-			image, _ := task.Config["image"].(string)
-			matched := false
-			for _, rule := range rules {
-				if !strings.HasPrefix(image, rule.ImagePrefix) {
-					continue
-				}
-				matched = true
-				if !digestPinnedImage(image) {
-					return errors.New("matching container image must be pinned by a lowercase SHA-256 digest")
-				}
-				if c.cosignPath == "" {
-					return errors.New("Cosign image verification requires a configured executable")
-				}
-				check := imageVerification{image: image, identity: rule.CertificateIdentity, issuer: rule.CertificateOIDCIssuer}
-				if _, ok := verified[check]; ok {
-					continue
-				}
-				if err := check.verify(ctx, c.cosignPath, run); err != nil {
-					return err
-				}
-				verified[check] = struct{}{}
+			matched = true
+			if !digestPinnedImage(image) {
+				return errors.New("matching container image must be pinned by a lowercase SHA-256 digest")
 			}
-			if !matched {
-				return errors.New("container image repository must match a configured Cosign image prefix")
+			if c.cosignPath == "" {
+				return errors.New("Cosign image verification requires a configured executable")
 			}
+			check := imageVerification{image: image, identity: rule.CertificateIdentity, issuer: rule.CertificateOIDCIssuer}
+			if _, ok := verified[check]; ok {
+				continue
+			}
+			if err := check.verify(ctx, c.cosignPath, run); err != nil {
+				return err
+			}
+			verified[check] = struct{}{}
+		}
+		if !matched {
+			return errors.New("container image repository must match a configured Cosign image prefix")
 		}
 	}
 	return nil

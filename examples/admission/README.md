@@ -14,6 +14,8 @@ Use a separate bundle and signer identity for each binary. When updating the wor
 
 The [image rule](image/rules.json) checks the pause image's signature against Kubernetes's release signer. Tug uses the digest in the job for both verification and submission. Set `cosign` on the controller's and diff client's `PATH` to use image rules. For a private registry, configure read access for Cosign on the controller.
 
+For a generated Connect sidecar or gateway, set `connect.sidecar_task.config.image` to a literal image reference covered by a rule, in `registry/repository@sha256:<digest>` form. Tug rejects the default Envoy image because Nomad resolves it on the client. For exported jobs that include generated task entries, remove those entries and define the task configuration in `connect.sidecar_task`. [Nomad sidecar task configuration](https://developer.hashicorp.com/nomad/docs/job-specification/sidecar_task)
+
 For a Nomad container deployment, build a Tug image with the trusted Cosign executable. Pass digest-pinned Tug and Cosign image references as `TUG_IMAGE` and `COSIGN_IMAGE` build arguments, then set the module's `image` input to the resulting image.
 
 ```dockerfile
