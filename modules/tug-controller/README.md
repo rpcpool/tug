@@ -30,6 +30,8 @@ For a private Git source over SSH, set `git_ssh.repo_url` to the exact repositor
 
 ## Job policy
 
+Set `admission_json` to the contents of a trusted JSON file for task-group mutation and image signature verification. To enable image verification, use a controller image with Cosign on its `PATH`. See the [admission examples](../../examples/admission).
+
 Set `artifact_pins` to a list of release pins with `release_prefix`, `version`, and `sha256` fields. Tug applies each pin to matching jobs before planning and registration. See [shared artifact pins](../../README.md#shared-artifact-pins) for a Cosign example and update behavior.
 
 Set `opa_decision_url` to an OPA Data API decision endpoint to check jobs before registration. If you run OPA in the controller group, add the OPA task through `extra_tasks_hcl` and use a loopback URL. See the [OPA example](../../examples/opa) for the decision contract.

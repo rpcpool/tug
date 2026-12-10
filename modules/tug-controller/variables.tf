@@ -145,6 +145,12 @@ variable "opa_decision_url" {
   default     = ""
   description = "Optional OPA Data API URL for Nomad job decisions. An empty value disables OPA."
 }
+variable "admission_json" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Trusted JSON rules for job mutation and image verification."
+}
 variable "artifact_pins" {
   type = list(object({
     release_prefix = string

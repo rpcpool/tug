@@ -57,6 +57,16 @@ The default endpoint handles its configured event namespaces, controller state, 
 
 Tug supports Nomad jobs, namespaces, quotas, CSI volumes, and variables. See [example manifests](examples/manifests) for the file names and HCL syntax. Job diffs use Nomad's plan API.
 
+### Job admission
+
+Use `--admission-file` or `TUG_ADMISSION_FILE` to load trusted JSON admission rules at startup. Set `admission_json` when deploying through the Nomad controller module. Use the same rules with `tug diff`. To update the rules, redeploy the controller.
+
+The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Omit a field to match any value. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+
+The `cosign_images` list sets image signature requirements for matched task groups. Selected Docker and Podman tasks must specify images from a configured registry prefix by SHA-256 digest. Tug verifies each digest against the signer identity and OIDC issuer in every matching rule when it plans a registration, including deployment hooks. Signature failure blocks submission. Install a trusted `cosign` executable on Tug's `PATH` to enable image verification.
+
+See the [downloaded binary and container image examples](examples/admission) for sample rules and jobs.
+
 ### Shared artifact pins
 
 Set `TUG_ARTIFACT_PINS` or pass `--artifact-pins` to manage release artifact versions in one place. The value is a JSON array of pins. Each pin matches a literal HTTPS release prefix followed by one version segment and an exact asset name. Tug replaces the version segment and sets Nomad's artifact SHA-256 checksum before planning and registering the job. This applies to HCL and JSON jobs, including deployment hooks.

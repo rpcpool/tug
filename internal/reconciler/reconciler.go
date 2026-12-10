@@ -3,6 +3,7 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/nomad/api"
+	"github.com/rpcpool/triton/internal/admission"
 	"github.com/rpcpool/triton/internal/git"
 	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/manifest"
@@ -256,6 +258,7 @@ type ApplicationReconciler struct {
 	Projects         spec.ProjectPolicy
 	JobPolicy        JobPolicy
 	ArtifactPins     jobpins.Pins
+	Admission        admission.Config
 	applicationLocks [64]sync.Mutex
 	rolloutMu        sync.Mutex
 
@@ -571,10 +574,12 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 	bundle, err := manifest.LoadDir(checkout.ManifestDir, manifest.LoaderOptions{
 		DefaultNamespace:       app.Destination.Namespace,
 		DefaultRegion:          region,
+		Project:                app.Project,
 		JobParser:              fallbackParser,
 		JobParserWithVariables: variableParser,
 		Variables:              app.Source.Variables,
 		ArtifactPins:           r.ArtifactPins,
+		Admission:              r.Admission,
 	})
 	checkout.Release()
 	if err != nil {
@@ -622,12 +627,18 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		SyncStatus:   store.SyncStatusSynced,
 		HealthStatus: store.HealthStatusHealthy,
 		previous:     prevStatus,
-		CheckHooks:   len(bundle.Hooks) > 0 && r.jobChecksRequired(app),
+		CheckHooks: slices.ContainsFunc(bundle.Hooks, func(hook manifest.HookManifest) bool {
+			target := admission.Context{Project: app.Project, Namespace: *hook.Job.Namespace}
+			return r.jobPlanRequired(app) || r.Admission.ChecksImagesFor(target)
+		}),
 	}
 	if app.Rollout != nil {
 		report.rolloutFingerprint = app.Rollout.Fingerprint
 		if pins := r.ArtifactPins.Digest(); pins != "" {
 			report.rolloutFingerprint += "/" + pins
+		}
+		if digest := r.Admission.Digest(); digest != "" {
+			report.rolloutFingerprint += "/admission/" + digest
 		}
 	}
 	report.waitFinalWave = options.manual || app.Rollout != nil || len(bundle.Hooks) > 0
@@ -817,7 +828,7 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 
 	planResp, _, err := jobs.Plan(desired, true, wOpts)
 	if err != nil {
-		if r.jobChecksRequired(app) {
+		if r.jobPlanRequired(app) {
 			ref.Sync, ref.Health = store.SyncStatusOutOfSync, store.HealthStatusUnknown
 			entry := DiffEntry{
 				Resource: ref, Drifted: true, owned: owned, Blocked: true,
@@ -1408,7 +1419,9 @@ func cloneJob(in *api.Job) *api.Job {
 	}
 	b, _ := json.Marshal(in)
 	var out api.Job
-	_ = json.Unmarshal(b, &out)
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	_ = decoder.Decode(&out)
 	return &out
 }
 

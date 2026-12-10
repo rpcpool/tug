@@ -1,0 +1,14 @@
+{
+  "cosign_images": [
+    {
+      "match": {
+        "namespace": "default",
+        "job": "verify-image",
+        "group": "main"
+      },
+      "image_prefix": "registry.k8s.io/",
+      "certificate_identity": "krel-trust@k8s-releng-prod.iam.gserviceaccount.com",
+      "certificate_oidc_issuer": "https://accounts.google.com"
+    }
+  ]
+}

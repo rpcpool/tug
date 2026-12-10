@@ -57,17 +57,17 @@ func (r *ApplicationReconciler) recordAudit(ctx context.Context, app spec.Applic
 	})
 }
 
-// ConfigurationDigest hashes the application without controller artifact pins.
+// ConfigurationDigest hashes the application without controller admission settings.
 func ConfigurationDigest(app spec.Application) string {
-	return configurationDigest(app, "")
+	return configurationDigest(app, "", "")
 }
 
 // ConfigurationDigest ties a preview and manual operation to the effective configuration.
 func (r *ApplicationReconciler) ConfigurationDigest(app spec.Application) string {
-	return configurationDigest(app, r.ArtifactPins.Digest())
+	return configurationDigest(app, r.ArtifactPins.Digest(), r.Admission.Digest())
 }
 
-func configurationDigest(app spec.Application, pinsDigest string) string {
+func configurationDigest(app spec.Application, pinsDigest, admissionDigest string) string {
 	app.ApplyDefaults()
 	rollout := ""
 	if app.Rollout != nil {
@@ -78,7 +78,8 @@ func configurationDigest(app spec.Application, pinsDigest string) string {
 		Rollout        string
 		ApplicationSet string `json:",omitempty"`
 		ArtifactPins   string `json:",omitempty"`
-	}{app, rollout, app.ApplicationSet, pinsDigest})
+		Admission      string `json:",omitempty"`
+	}{app, rollout, app.ApplicationSet, pinsDigest, admissionDigest})
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }
