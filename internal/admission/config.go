@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"text/template"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/hashicorp/nomad/api"
@@ -21,10 +22,11 @@ type Context struct {
 
 // Match selects task groups by exact name. Empty fields match any value.
 type Match struct {
-	Project   string `json:"project,omitempty"`
-	Namespace string `json:"namespace,omitempty"`
-	Job       string `json:"job,omitempty"`
-	Group     string `json:"group,omitempty"`
+	Project     string   `json:"project,omitempty"`
+	Namespace   string   `json:"namespace,omitempty"`
+	Job         string   `json:"job,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	JobMetaKeys []string `json:"job_meta_keys,omitempty"`
 }
 
 func (m Match) matchesTarget(ctx Context) bool {
@@ -33,9 +35,17 @@ func (m Match) matchesTarget(ctx Context) bool {
 
 // Matches reports whether the selector applies to a rendered task group.
 func (m Match) Matches(ctx Context, job *api.Job, group *api.TaskGroup) bool {
-	return job != nil && group != nil && m.matchesTarget(ctx) &&
-		(m.Job == "" || (job.ID != nil && m.Job == *job.ID)) &&
-		(m.Group == "" || (group.Name != nil && m.Group == *group.Name))
+	if job == nil || group == nil || !m.matchesTarget(ctx) ||
+		(m.Job != "" && (job.ID == nil || m.Job != *job.ID)) ||
+		(m.Group != "" && (group.Name == nil || m.Group != *group.Name)) {
+		return false
+	}
+	for _, key := range m.JobMetaKeys {
+		if _, present := job.Meta[key]; !present {
+			return false
+		}
+	}
+	return true
 }
 
 // Config holds the validated admission rules. Its zero value disables admission.
@@ -47,8 +57,9 @@ type Config struct {
 }
 
 type mutation struct {
-	match Match
-	patch jsonpatch.Patch
+	match    Match
+	patch    jsonpatch.Patch
+	template *template.Template
 }
 
 type configDocument struct {
@@ -57,8 +68,9 @@ type configDocument struct {
 }
 
 type mutationDocument struct {
-	Match Match          `json:"match"`
-	Patch jsontext.Value `json:"patch"`
+	Match         Match          `json:"match"`
+	Patch         jsontext.Value `json:"patch,omitzero"`
+	PatchTemplate jsontext.Value `json:"patch_template,omitzero"`
 }
 
 // Parse loads a JSON document from trusted controller configuration.
@@ -76,15 +88,11 @@ func Parse(raw string) (Config, error) {
 
 	config := Config{images: document.Images}
 	for i := range document.Mutations {
-		rule := &document.Mutations[i]
-		if err := rule.Patch.Format(jsontext.ReorderRawObjects(true)); err != nil {
-			return Config{}, fmt.Errorf("admission mutation %d patch: %w", i+1, err)
-		}
-		patch, err := decodePatch(rule.Patch)
+		rule, err := document.Mutations[i].parse()
 		if err != nil {
-			return Config{}, fmt.Errorf("admission mutation %d patch: %w", i+1, err)
+			return Config{}, fmt.Errorf("admission mutation %d: %w", i+1, err)
 		}
-		config.mutations = append(config.mutations, mutation{match: rule.Match, patch: patch})
+		config.mutations = append(config.mutations, rule)
 	}
 	for i, rule := range config.images {
 		if err := rule.validate(); err != nil {
@@ -98,6 +106,31 @@ func Parse(raw string) (Config, error) {
 	digest := sha256.Sum256(canonical)
 	config.digest = hex.EncodeToString(digest[:])
 	return config, nil
+}
+
+func (d *mutationDocument) parse() (mutation, error) {
+	rule := mutation{match: d.Match}
+	if (d.Patch == nil) == (d.PatchTemplate == nil) {
+		return rule, errors.New("set exactly one patch or patch_template")
+	}
+	if d.PatchTemplate != nil {
+		source, compiled, err := parsePatchTemplate(d.PatchTemplate)
+		if err != nil {
+			return rule, err
+		}
+		d.PatchTemplate = source
+		rule.template = compiled
+		return rule, nil
+	}
+	if err := d.Patch.Format(jsontext.ReorderRawObjects(true)); err != nil {
+		return rule, fmt.Errorf("patch: %w", err)
+	}
+	patch, err := decodePatch(d.Patch)
+	if err != nil {
+		return rule, fmt.Errorf("patch: %w", err)
+	}
+	rule.patch = patch
+	return rule, nil
 }
 
 // Digest identifies the effective configuration. The empty string means disabled.

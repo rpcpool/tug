@@ -61,11 +61,15 @@ Tug supports Nomad jobs, namespaces, quotas, CSI volumes, and variables. See [ex
 
 Use `--admission-file` or `TUG_ADMISSION_FILE` to load trusted JSON admission rules at startup. Set `admission_json` when deploying through the Nomad controller module. Use the same rules with `tug diff`. To update the rules, redeploy the controller.
 
-The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Omit a field to match any value. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+The `mutations` list applies RFC 6902 JSON Patches in order to parsed Nomad task groups. A rule's `match` selects by exact `project`, `namespace`, `job` ID, and `group` name. Use `job_meta_keys` to require specific job metadata keys. Paths use Nomad API field names relative to the task group, such as `/Tasks/0/Config/args`. Use `test` operations to guard patches against unexpected jobspec changes. Tug applies mutations before artifact pins, hashing, planning, and submission. A patch failure stops reconciliation for that application.
+
+Set each mutation's `patch` to a JSON array or its `patch_template` to a Go text template that renders a JSON patch array. A template can read `.Job`, `.Group`, and `.Context`. `.Job` contains the original job and `.Group` reflects earlier mutations to that task group. Both use Nomad API field names. `.Context` contains the Application's `Project` and the job's `Namespace`. Use `json` to encode values in the patch, `fromJSON` to parse structured metadata, `regexMatch` to check a string, `sha256sum` to hash a string, or `fail` to stop reconciliation with an error. Keep templates in trusted controller configuration and treat jobspec values as data.
 
 The `cosign_images` list sets image signature requirements for matched task groups. Selected Docker and Podman tasks must specify images from a configured registry prefix by SHA-256 digest. This includes generated Connect sidecars and gateways, which require a literal digest-pinned image reference in `connect.sidecar_task.config.image`. Tug verifies each digest against the signer identity and OIDC issuer in every matching rule when it plans a registration, including deployment hooks. Signature failure blocks submission. Install a trusted `cosign` executable on Tug's `PATH` to enable image verification.
 
 See the [downloaded binary and container image examples](examples/admission) for sample rules and jobs.
+
+The Nomad controller module includes an opt-in Sigstore policy for jobs that download binaries. Configure the verifier image and trusted signing identities in `admission_policies.sigstore_binary_verification`. See the [Gitsign example](examples/binary-verification).
 
 ### Shared artifact pins
 

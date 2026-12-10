@@ -15,6 +15,17 @@ terraform {
 
 locals {
   nomad_event_namespaces = [for namespace in var.nomad_event_namespaces : try(trimspace(namespace), "")]
+
+  sigstore_policy  = var.admission_policies.sigstore_binary_verification
+  custom_admission = jsondecode(local.sigstore_policy != null && var.admission_json != "" ? var.admission_json : "{}")
+  sigstore_mutation = local.sigstore_policy == null ? null : {
+    match          = { job_meta_keys = ["tug.sigstore"] }
+    patch_template = templatefile("${path.module}/admission/verify-binary.json.tftpl", { settings = local.sigstore_policy })
+  }
+  custom_mutations = try(local.custom_admission.mutations, null)
+  admission_json = local.sigstore_policy == null ? var.admission_json : jsonencode(merge(local.custom_admission, {
+    mutations = concat(local.custom_mutations[*], [local.sigstore_mutation])
+  }))
 }
 
 resource "nomad_job" "tug" {
@@ -49,7 +60,7 @@ resource "nomad_job" "tug" {
     oidc_allowed_groups     = var.oidc_allowed_groups
     oidc_secret_path        = var.oidc_secret_path
     oidc_base_url           = var.oidc_base_url
-    admission_json          = var.admission_json
+    admission_json          = local.admission_json
     artifact_pins           = var.artifact_pins
     opa_decision_url        = var.opa_decision_url
     projects_hcl            = var.projects_hcl
@@ -60,6 +71,11 @@ resource "nomad_job" "tug" {
   })
 
   lifecycle {
+    precondition {
+      condition     = can(keys(local.custom_admission)) && (local.custom_mutations == null || can(concat(local.custom_mutations, [])))
+      error_message = "admission_json must be a JSON object with an optional mutations array when using built-in policies."
+    }
+
     precondition {
       condition     = var.allocation_readiness_port == null || !var.http_expose
       error_message = "Set http_expose to false when using allocation_readiness_port."
