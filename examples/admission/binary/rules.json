@@ -19,6 +19,11 @@
         },
         {
           "op": "test",
+          "path": "/Tasks/0/User",
+          "value": "nobody"
+        },
+        {
+          "op": "test",
           "path": "/Tasks/0/Config/command",
           "value": "local/gitsign"
         },
@@ -45,6 +50,11 @@
           "value": "file"
         },
         {
+          "op": "test",
+          "path": "/Tasks/0/Artifacts/0/Chown",
+          "value": true
+        },
+        {
           "op": "add",
           "path": "/Tasks/0/Artifacts/-",
           "value": {
@@ -53,7 +63,8 @@
             "GetterMode": "file",
             "GetterOptions": {
               "checksum": "sha256:4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71"
-            }
+            },
+            "Chown": true
           }
         },
         {
@@ -62,7 +73,8 @@
           "value": {
             "GetterSource": "https://github.com/sigstore/gitsign/releases/download/v0.18.0/gitsign_0.18.0_linux_amd64.bundle",
             "RelativeDest": "local/gitsign.bundle",
-            "GetterMode": "file"
+            "GetterMode": "file",
+            "Chown": true
           }
         },
         {
@@ -75,7 +87,7 @@
           "path": "/Tasks/0/Config/args",
           "value": [
             "-ec",
-            "chmod 0500 ./local/tug-cosign\n./local/tug-cosign verify-blob --bundle ./local/gitsign.bundle --certificate-identity https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com ./local/gitsign\nchmod 0500 ./local/gitsign\nexec ./local/gitsign \"$@\"",
+            "chmod 0500 ./local/tug-cosign\nHOME=\"$PWD/local\" ./local/tug-cosign verify-blob --bundle ./local/gitsign.bundle --certificate-identity https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com ./local/gitsign\nchmod 0500 ./local/gitsign\nexec ./local/gitsign \"$@\"",
             "verify-gitsign",
             "--version"
           ]
