@@ -151,6 +151,44 @@ variable "admission_json" {
   nullable    = false
   description = "Trusted JSON rules for job mutation and image verification."
 }
+variable "admission_policies" {
+  type = object({
+    sigstore_binary_verification = optional(object({
+      image = string
+      signers = map(object({
+        certificate_identity        = optional(string)
+        certificate_identity_regexp = optional(string)
+        certificate_oidc_issuer     = string
+      }))
+    }))
+  })
+  default     = {}
+  nullable    = false
+  description = "Opt-in built-in admission policies. Sigstore binary verification uses a digest-pinned Cosign image and named trusted signers."
+
+  validation {
+    condition = var.admission_policies.sigstore_binary_verification == null ? true : try(
+      can(regex("^[a-z0-9.:-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.admission_policies.sigstore_binary_verification.image)) && length(var.admission_policies.sigstore_binary_verification.signers) > 0,
+      false
+    )
+    error_message = "Sigstore binary verification requires a Cosign image with a registry and SHA-256 digest and at least one trusted signer."
+  }
+
+  validation {
+    condition = var.admission_policies.sigstore_binary_verification == null ? true : alltrue([
+      for name, signer in var.admission_policies.sigstore_binary_verification.signers : try(
+        can(regex("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", name)) &&
+        ((signer.certificate_identity != null) != (signer.certificate_identity_regexp != null)) &&
+        (signer.certificate_identity == null || can(regex("^[^[:space:][:cntrl:]]+$", signer.certificate_identity))) &&
+        (signer.certificate_identity_regexp == null || (signer.certificate_identity_regexp != "" && can(regexall(signer.certificate_identity_regexp, "")))) &&
+        can(regex("^https://[^[:space:][:cntrl:]?#@]+$", signer.certificate_oidc_issuer)) &&
+        !strcontains(jsonencode(signer), "$${"),
+        false
+      )
+    ])
+    error_message = "Each Sigstore signer needs a name, one literal identity or identity regexp, and a literal HTTPS OIDC issuer."
+  }
+}
 variable "artifact_pins" {
   type = list(object({
     release_prefix = string

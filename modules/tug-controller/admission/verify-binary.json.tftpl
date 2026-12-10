@@ -1,12 +1,11 @@
+{{- /* SPDX-License-Identifier: MPL-2.0 */ -}}
 {{- $job := .Job -}}
 {{- $group := .Group -}}
 {{- $requests := fromJSON (index $job.Meta "tug.sigstore") -}}
 {{- if or (not (regexMatch `^\[` (json $requests))) (eq (len $requests) 0) -}}
   {{- fail "tug.sigstore requires a nonempty JSON array" -}}
 {{- end -}}
-{{- $image := "ghcr.io/sigstore/cosign/cosign@sha256:9e5c2f2edc34351160407ca3416c61855bdf9403c3c5936e0f0be7fc261611b8" -}}
-{{- $identity := "https://github.com/sigstore/gitsign/.github/workflows/release.yml@refs/tags/v0.18.0" -}}
-{{- $issuer := "https://token.actions.githubusercontent.com" -}}
+{{- $settings := fromJSON ${jsonencode(jsonencode(settings))} -}}
 {{- $guard := `printf '%s  %s\n' "$1" "$2" | /bin/sha256sum -c -
 binary=$2
 shift 2
@@ -25,8 +24,16 @@ exec "$binary" "$@"` -}}
       {{- fail (printf "tug.sigstore field %s must be a string" $key) -}}
     {{- end -}}
   {{- end -}}
-  {{- if or (eq $request.group "") (eq $request.task "") (ne $request.signer "gitsign-release") -}}
-    {{- fail "tug.sigstore requires a group, a task and the gitsign-release signer" -}}
+  {{- if or (eq $request.group "") (eq $request.task "") -}}
+    {{- fail "tug.sigstore requires a group and a task" -}}
+  {{- end -}}
+  {{- $signer := index $settings.signers $request.signer -}}
+  {{- if not $signer -}}
+    {{- fail "tug.sigstore requires a configured signer" -}}
+  {{- end -}}
+  {{- $identity := printf "--certificate-identity=%s" $signer.certificate_identity -}}
+  {{- if $signer.certificate_identity_regexp -}}
+    {{- $identity = printf "--certificate-identity-regexp=%s" $signer.certificate_identity_regexp -}}
   {{- end -}}
   {{- if or (not (regexMatch $localFile $request.binary_path)) (not (regexMatch $localFile $request.bundle_path)) (eq $request.binary_path $request.bundle_path) -}}
     {{- fail "tug.sigstore paths must name distinct files directly under local/" -}}
@@ -118,7 +125,7 @@ exec "$binary" "$@"` -}}
     {{- end -}}]},
   {"op":"add","path":"/Tasks/-","value":{
     "Name":{{json $verifier}},"Driver":"docker","Lifecycle":{"Hook":"prestart","Sidecar":false},
-    "Config":{"image":{{json $image}},"args":["verify-blob",{{json (printf "--bundle=/%s" $request.bundle_path)}},{{json (printf "--certificate-identity=%s" $identity)}},{{json (printf "--certificate-oidc-issuer=%s" $issuer)}},"--",{{json (printf "/%s" $request.binary_path)}}]},
+    "Config":{"image":{{json $settings.image}},"args":["verify-blob",{{json (printf "--bundle=/%s" $request.bundle_path)}},{{json $identity}},{{json (printf "--certificate-oidc-issuer=%s" $signer.certificate_oidc_issuer)}},"--",{{json (printf "/%s" $request.binary_path)}}]},
     "Resources":{"CPU":100,"MemoryMB":300},
     "Artifacts":[
       {"GetterMode":"file","GetterSource":{{json $binary.GetterSource}},"RelativeDest":{{json $binary.RelativeDest}},"GetterOptions":{{$binaryOptions}},"GetterHeaders":{{json $binary.GetterHeaders}},"Chown":false},

@@ -30,7 +30,9 @@ For a private Git source over SSH, set `git_ssh.repo_url` to the exact repositor
 
 ## Job policy
 
-Set `admission_json` to trusted admission rules for task-group mutation and image signature verification. To enable image verification, use a controller image with Cosign on its `PATH`. See the [admission examples](../../examples/admission) for static patches and image checks, and the [Gitsign example](../../examples/binary-verification) for a patch template.
+Set `admission_json` to trusted admission rules for task-group mutation and image signature verification. To enable image verification, use a controller image with Cosign on its `PATH`. See the [admission examples](../../examples/admission) for static patches and image checks.
+
+Set `admission_policies.sigstore_binary_verification` to enable the built-in policy for `tug.sigstore` job metadata. Supply a digest-pinned Cosign image and named trusted signers. Each signer specifies a `certificate_identity` or `certificate_identity_regexp` and a `certificate_oidc_issuer`. The module appends the built-in policy after custom mutations in `admission_json` and retains custom image checks. See the [Gitsign example](../../examples/binary-verification) for a module configuration and jobspec.
 
 Set `artifact_pins` to a list of release pins with `release_prefix`, `version`, and `sha256` fields. Tug applies each pin to matching jobs before planning and registration. See [shared artifact pins](../../README.md#shared-artifact-pins) for a Cosign example and update behavior.
 
