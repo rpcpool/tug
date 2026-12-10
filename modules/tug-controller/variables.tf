@@ -145,6 +145,16 @@ variable "opa_decision_url" {
   default     = ""
   description = "Optional OPA Data API URL for Nomad job decisions. An empty value disables OPA."
 }
+variable "artifact_pins" {
+  type = list(object({
+    release_prefix = string
+    version        = string
+    sha256         = map(string)
+  }))
+  default     = []
+  nullable    = false
+  description = "Release artifact versions and SHA-256 digests to apply to jobs before planning and registration."
+}
 variable "nomad_job_regions" {
   type = map(object({
     address                = string

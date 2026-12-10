@@ -16,6 +16,7 @@ import (
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/rpcpool/triton/internal/git"
+	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/manifest"
 	"github.com/rpcpool/triton/internal/operator"
 	"github.com/rpcpool/triton/internal/spec"
@@ -219,23 +220,24 @@ type DiffEntry struct {
 
 // PlanReport summarizes the result of comparing an Application's desired manifests against Nomad.
 type PlanReport struct {
-	dryRun         bool
-	waitFinalWave  bool
-	waitingRollout string
-	rolloutStarted bool
-	hookRun        string
-	hooks          []store.HookStatus
-	waitingHook    string
-	waitingWave    *int
-	previous       *store.ApplicationStatus
-	Application    spec.Application
-	Revision       string
-	Bundle         *manifest.Bundle
-	Entries        []DiffEntry
-	Orphaned       []store.ResourceRef
-	SyncStatus     store.SyncStatusCode
-	HealthStatus   store.HealthStatusCode
-	CheckHooks     bool
+	dryRun             bool
+	waitFinalWave      bool
+	waitingRollout     string
+	rolloutStarted     bool
+	rolloutFingerprint string
+	hookRun            string
+	hooks              []store.HookStatus
+	waitingHook        string
+	waitingWave        *int
+	previous           *store.ApplicationStatus
+	Application        spec.Application
+	Revision           string
+	Bundle             *manifest.Bundle
+	Entries            []DiffEntry
+	Orphaned           []store.ResourceRef
+	SyncStatus         store.SyncStatusCode
+	HealthStatus       store.HealthStatusCode
+	CheckHooks         bool
 }
 
 // ApplicationReconciler reconciles tug Applications by fetching desired manifests
@@ -253,6 +255,7 @@ type ApplicationReconciler struct {
 	Logger           *slog.Logger
 	Projects         spec.ProjectPolicy
 	JobPolicy        JobPolicy
+	ArtifactPins     jobpins.Pins
 	applicationLocks [64]sync.Mutex
 	rolloutMu        sync.Mutex
 
@@ -324,11 +327,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 	if pending != nil {
 		options.manual = true
 		options.operationID = pending.ID
-		options.configuration = pending.Configuration
+		options.hookConfiguration = ConfigurationDigest(*app)
 		applied.Source.TargetRevision = pending.Revision
 		if !r.allowsPending(*app, pending) {
 			err = ErrOperationDenied
-		} else if ConfigurationDigest(*app) != pending.Configuration {
+		} else if r.ConfigurationDigest(*app) != pending.Configuration {
 			err = fmt.Errorf("application configuration changed since sync was requested")
 		} else if time.Since(pending.RequestedAt)-pending.PausedFor > manualSyncTimeout {
 			err = fmt.Errorf("deployment exceeded the %s sync deadline", manualSyncTimeout)
@@ -414,9 +417,9 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req operator.Requ
 	}
 	status.HookRun, status.Hooks = report.hookRun, report.hooks
 	if app.Rollout != nil {
-		status.RolloutFingerprint = app.Rollout.Fingerprint
+		status.RolloutFingerprint = report.rolloutFingerprint
 		status.RolloutStarted = report.rolloutStarted
-		if previous != nil && previous.RolloutRevision == report.Revision && previous.RolloutFingerprint == app.Rollout.Fingerprint {
+		if previous != nil && previous.RolloutRevision == report.Revision && previous.RolloutFingerprint == report.rolloutFingerprint {
 			status.RolloutStarted = status.RolloutStarted || previous.RolloutStarted
 		}
 	}
@@ -571,6 +574,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		JobParser:              fallbackParser,
 		JobParserWithVariables: variableParser,
 		Variables:              app.Source.Variables,
+		ArtifactPins:           r.ArtifactPins,
 	})
 	checkout.Release()
 	if err != nil {
@@ -620,6 +624,12 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		previous:     prevStatus,
 		CheckHooks:   len(bundle.Hooks) > 0 && r.jobChecksRequired(app),
 	}
+	if app.Rollout != nil {
+		report.rolloutFingerprint = app.Rollout.Fingerprint
+		if pins := r.ArtifactPins.Digest(); pins != "" {
+			report.rolloutFingerprint += "/" + pins
+		}
+	}
 	report.waitFinalWave = options.manual || app.Rollout != nil || len(bundle.Hooks) > 0
 
 	if len(bundle.Inventory) == 0 && !app.SyncPolicy.AllowEmpty {
@@ -655,7 +665,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		report.hookRun, report.hooks = prevStatus.HookRun, prevStatus.Hooks
 	}
 	if shouldApply && len(bundle.Hooks) > 0 {
-		digest := options.configuration
+		digest := options.hookConfiguration
 		if digest == "" {
 			digest = ConfigurationDigest(app)
 		}
@@ -1377,8 +1387,8 @@ func (r *ApplicationReconciler) recordErrorStatus(ctx context.Context, app spec.
 		st.InventoryDigest = prev.InventoryDigest
 	}
 	if report != nil {
-		if app.Rollout != nil && (st.RolloutRevision != report.Revision || st.RolloutFingerprint != app.Rollout.Fingerprint) {
-			st.RolloutFingerprint = app.Rollout.Fingerprint
+		if app.Rollout != nil && (st.RolloutRevision != report.Revision || st.RolloutFingerprint != report.rolloutFingerprint) {
+			st.RolloutFingerprint = report.rolloutFingerprint
 			st.RolloutStarted = report.rolloutStarted
 		}
 		st.RolloutRevision = report.Revision

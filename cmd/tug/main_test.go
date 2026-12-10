@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,24 @@ import (
 	"github.com/rpcpool/triton/internal/webhook"
 	"github.com/rpcpool/triton/internal/webui"
 )
+
+func TestArtifactPinsRejectInvalidConfiguration(t *testing.T) {
+	for _, command := range []string{"controller", "diff"} {
+		t.Run(command, func(t *testing.T) {
+			t.Setenv("TUG_APPS_DIR", "")
+			t.Setenv("TUG_BOOTSTRAP_REPO", "")
+			t.Setenv("TUG_ARTIFACT_PINS", "invalid JSON")
+			err := run([]string{command}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "--artifact-pins") {
+				t.Fatalf("expected an artifact pins configuration error, got %v", err)
+			}
+			err = run([]string{command, "--artifact-pins=[]"}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "--app") {
+				t.Fatalf("expected a missing application configuration error, got %v", err)
+			}
+		})
+	}
+}
 
 func TestStatusEndpointAndCLISubcommand(t *testing.T) {
 	mgr, err := operator.NewManager(operator.ManagerOptions{})

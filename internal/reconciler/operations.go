@@ -21,7 +21,7 @@ type syncOptions struct {
 	dryRun            bool
 	manual            bool
 	operationID       string
-	configuration     string
+	hookConfiguration string
 	cancelledRevision string
 }
 
@@ -57,8 +57,17 @@ func (r *ApplicationReconciler) recordAudit(ctx context.Context, app spec.Applic
 	})
 }
 
-// ConfigurationDigest ties a preview and a manual operation to the app configuration.
+// ConfigurationDigest hashes the application without controller artifact pins.
 func ConfigurationDigest(app spec.Application) string {
+	return configurationDigest(app, "")
+}
+
+// ConfigurationDigest ties a preview and manual operation to the effective configuration.
+func (r *ApplicationReconciler) ConfigurationDigest(app spec.Application) string {
+	return configurationDigest(app, r.ArtifactPins.Digest())
+}
+
+func configurationDigest(app spec.Application, pinsDigest string) string {
 	app.ApplyDefaults()
 	rollout := ""
 	if app.Rollout != nil {
@@ -68,7 +77,8 @@ func ConfigurationDigest(app spec.Application) string {
 		App            spec.Application
 		Rollout        string
 		ApplicationSet string `json:",omitempty"`
-	}{app, rollout, app.ApplicationSet})
+		ArtifactPins   string `json:",omitempty"`
+	}{app, rollout, app.ApplicationSet, pinsDigest})
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }
@@ -137,7 +147,7 @@ func (r *ApplicationReconciler) queueSync(ctx context.Context, namespace, name, 
 		r.Projects.ValidateApplication(*app) != nil || !r.Projects.Allows(app.Project, permission, actor.Groups) {
 		return nil, ErrOperationDenied
 	}
-	if ConfigurationDigest(*app) != configuration {
+	if r.ConfigurationDigest(*app) != configuration {
 		return nil, ErrSyncConflict
 	}
 	status, err := r.Store.GetStatus(ctx, app.Namespace, app.Name)

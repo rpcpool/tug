@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/nomad/api"
+	"github.com/rpcpool/triton/internal/jobpins"
 	"github.com/rpcpool/triton/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -87,6 +88,7 @@ type LoaderOptions struct {
 	JobParser              JobHCLParser
 	Variables              map[string]string
 	JobParserWithVariables func(*api.JobsParseRequest) (*api.Job, error)
+	ArtifactPins           jobpins.Pins
 }
 
 // LoadDir walks dir, parses all supported Nomad manifests, and computes a
@@ -313,6 +315,7 @@ func parseJobFile(path string, opts LoaderOptions) (*JobManifest, error) {
 		job.Region = &reg
 	}
 
+	opts.ArtifactPins.Apply(job)
 	hash, err := canonicalHash(job)
 	if err != nil {
 		return nil, fmt.Errorf("hash job %s: %w", path, err)
