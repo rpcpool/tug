@@ -629,7 +629,7 @@ func (r *ApplicationReconciler) evaluateAndSync(ctx context.Context, app spec.Ap
 		previous:     prevStatus,
 		CheckHooks: slices.ContainsFunc(bundle.Hooks, func(hook manifest.HookManifest) bool {
 			target := admission.Context{Project: app.Project, Namespace: *hook.Job.Namespace}
-			return r.jobPlanRequired(app) || r.Admission.ChecksImagesFor(target)
+			return r.jobPlanRequired(app) || r.Admission.ChecksJobImages(target, hook.Job)
 		}),
 	}
 	if app.Rollout != nil {
@@ -775,7 +775,8 @@ func isOwnedByApp(meta map[string]string, app spec.Application) bool {
 	return meta[MetaManagedBy] == MetaManagedByValue && meta[MetaApp] == app.Name && meta[MetaAppNamespace] == app.Namespace
 }
 
-func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Application, revision string, jm manifest.JobManifest, apply, preview bool, previous *store.ApplicationStatus) (DiffEntry, error) {
+// reconcileJob enters and returns with resourceWriteMu held. Image verification runs with it released.
+func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Application, revision string, jm manifest.JobManifest, apply, preview bool, previous *store.ApplicationStatus, verifyImages jobImageVerifier) (DiffEntry, error) {
 	desired := cloneJob(jm.Job)
 	desired.Meta = stampOwnershipMeta(desired.Meta, app, revision)
 
@@ -809,22 +810,32 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 
 	wOpts := (&api.WriteOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
 	qOpts := (&api.QueryOptions{Namespace: ns, Region: app.Destination.Region}).WithContext(ctx)
-	liveJob, _, infoErr := jobs.Info(jobID, qOpts)
-	if infoErr != nil && !isNotFoundErr(infoErr) {
-		return DiffEntry{}, fmt.Errorf("query job %s/%s: %w", ns, jobID, infoErr)
-	}
-	owned := false
-	if liveJob != nil {
-		if !desiredPool && liveJob.NodePool != nil && *liveJob.NodePool != "" {
-			ref.NodePool = *liveJob.NodePool
+	lookup := func() (*api.Job, error) {
+		live, _, err := jobs.Info(jobID, qOpts)
+		if err != nil && !isNotFoundErr(err) {
+			return nil, fmt.Errorf("query job %s/%s: %w", ns, jobID, err)
 		}
-		ref.CreateIndex = indexValue(liveJob.CreateIndex)
-		ownership := r.determineOwnership(ctx, app, previous, ref, ref.CreateIndex, liveJob.Meta, true)
-		if ownership.conflict != nil {
-			return ownershipConflict(ref, ownership.conflict, apply)
-		}
-		owned = ownership.owned
+		return live, nil
 	}
+	observeOwnership := func(live *api.Job) ownershipState {
+		if live == nil {
+			return ownershipState{}
+		}
+		if !desiredPool && live.NodePool != nil && *live.NodePool != "" {
+			ref.NodePool = *live.NodePool
+		}
+		ref.CreateIndex = indexValue(live.CreateIndex)
+		return r.determineOwnership(ctx, app, previous, ref, ref.CreateIndex, live.Meta, true)
+	}
+	liveJob, err := lookup()
+	if err != nil {
+		return DiffEntry{}, err
+	}
+	ownership := observeOwnership(liveJob)
+	if ownership.conflict != nil {
+		return ownershipConflict(ref, ownership.conflict, apply)
+	}
+	owned := ownership.owned
 
 	planResp, _, err := jobs.Plan(desired, true, wOpts)
 	if err != nil {
@@ -853,12 +864,38 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 	details := "in sync"
 	if drifted {
 		details = summarizeJobDiff(planResp)
+		var verifyUnlocked jobImageVerifier
 		if apply || preview {
-			r.checkJob(ctx, app, &entry, desired, planResp)
+			target := admission.Context{Project: app.Project, Namespace: ns}
+			if r.Admission.ChecksJobImages(target, desired) {
+				verifyUnlocked = func(ctx context.Context, target admission.Context, job *api.Job) error {
+					r.resourceWriteMu.Unlock()
+					defer r.resourceWriteMu.Lock()
+					return verifyImages(ctx, target, job)
+				}
+			}
+			r.checkJob(ctx, app, &entry, desired, planResp, verifyUnlocked)
 		}
 		if apply {
 			if err := entry.validationError(); err != nil {
 				return entry, err
+			}
+			if verifyUnlocked != nil {
+				if err := ctx.Err(); err != nil {
+					return DiffEntry{}, err
+				}
+				current, err := lookup()
+				if err != nil {
+					return DiffEntry{}, err
+				}
+				currentOwnership := observeOwnership(current)
+				if currentOwnership.conflict != nil {
+					return ownershipConflict(ref, currentOwnership.conflict, apply)
+				}
+				if owned != currentOwnership.owned || !sameJobObservation(liveJob, current) {
+					return DiffEntry{}, fmt.Errorf("job %s/%s changed during image verification; retry reconciliation", ns, jobID)
+				}
+				liveJob = current
 			}
 			reg, regErr := r.registerOwnedJob(desired, liveJob, wOpts)
 			if regErr != nil {
@@ -886,6 +923,17 @@ func (r *ApplicationReconciler) reconcileJob(ctx context.Context, app spec.Appli
 	ref.Message = details
 	entry.Resource, entry.owned, entry.Details = ref, owned, details
 	return entry, nil
+}
+
+func sameJobObservation(observed, current *api.Job) bool {
+	if observed == nil || current == nil {
+		return observed == current
+	}
+	left, right := indexValue(observed.JobModifyIndex), indexValue(current.JobModifyIndex)
+	if left == 0 || right == 0 {
+		return reflect.DeepEqual(observed, current)
+	}
+	return left == right && indexValue(observed.CreateIndex) == indexValue(current.CreateIndex)
 }
 
 func jobDiffHasChanges(plan *api.JobPlanResponse) bool {

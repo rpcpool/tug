@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,6 +104,25 @@ type imageVerification struct {
 	issuer   string
 }
 
+// ChecksJobImages reports whether any selected group has a container task.
+func (c Config) ChecksJobImages(target Context, job *api.Job) bool {
+	if job == nil || len(c.images) == 0 {
+		return false
+	}
+	for _, group := range job.TaskGroups {
+		for _, rule := range c.images {
+			if rule.Match.Matches(target, job, group) && slices.ContainsFunc(group.Tasks, isImageTask) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isImageTask(task *api.Task) bool {
+	return task != nil && (task.Driver == "docker" || task.Driver == "podman")
+}
+
 // VerifyImages requires an authorized image and signature for each container task in selected groups.
 func (c Config) VerifyImages(ctx context.Context, target Context, job *api.Job) error {
 	return c.verifyImages(ctx, target, job, runCosign)
@@ -126,7 +146,7 @@ func (c Config) verifyImages(ctx context.Context, target Context, job *api.Job, 
 			continue
 		}
 		for _, task := range group.Tasks {
-			if task == nil || (task.Driver != "docker" && task.Driver != "podman") {
+			if !isImageTask(task) {
 				continue
 			}
 			image, _ := task.Config["image"].(string)

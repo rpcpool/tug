@@ -67,7 +67,7 @@ func (r *ApplicationReconciler) runHooks(ctx context.Context, app spec.Applicati
 					}
 				}
 				entry := DiffEntry{Resource: store.ResourceRef{Namespace: *job.Namespace, Name: name}}
-				r.checkJob(ctx, app, &entry, job, plan)
+				r.checkJob(ctx, app, &entry, job, plan, r.Admission.VerifyImages)
 				if err := entry.validationError(); err != nil {
 					return fmt.Errorf("%s hook: %w", phase, err)
 				}

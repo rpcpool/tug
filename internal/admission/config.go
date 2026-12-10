@@ -105,13 +105,3 @@ func (c Config) Digest() string { return c.digest }
 
 // ChecksImages reports whether any image verification rules are configured.
 func (c Config) ChecksImages() bool { return len(c.images) > 0 }
-
-// ChecksImagesFor reports whether image rules can apply to the target.
-func (c Config) ChecksImagesFor(target Context) bool {
-	for _, rule := range c.images {
-		if rule.Match.matchesTarget(target) {
-			return true
-		}
-	}
-	return false
-}

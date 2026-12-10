@@ -4,9 +4,11 @@ Point an Application's source at either example directory and set its destinatio
 
 ## Downloaded binary
 
-The [binary rule](binary/rules.json) adds a checksum-pinned Cosign artifact and the published signature bundle to the Gitsign task. The patch tests the expected task and artifact fields before replacing the command. The new command verifies the downloaded Gitsign binary and executes that same file. It repeats verification on task restart and exits before running Gitsign if verification fails.
+The [binary rule](binary/rules.json) adds the published signature bundle to the Gitsign task. The patch tests the expected task and artifact fields before replacing the command. The new command uses an operator-installed Cosign verifier and trusted root to verify the downloaded binary, then executes that same file. It repeats verification on task restart and exits before running Gitsign if verification fails.
 
-Use a separate bundle and signer identity for each binary. Keep the verifier and bundle at distinct paths. When updating the workload binary, update the expected source, bundle, and signer identity together. Tug's shared artifact pins can independently update the Cosign download.
+On each eligible Nomad client, install a verified Cosign 3.x binary at `/usr/local/bin/cosign`. Provision the authenticated public Sigstore `trusted_root.json` at `/etc/sigstore/trusted_root.json` through client provisioning and keep it current. Keep both files and their parent directories root-owned and unwritable by the task user. Make the paths available under the same names in the Nomad `exec` chroot. The default chroot includes `/usr` and `/etc`. Cosign runs with an empty environment and uses the trusted root file for bundle verification. [Sigstore TUF repository](https://github.com/sigstore/root-signing) · [Nomad exec chroot](https://developer.hashicorp.com/nomad/docs/deploy/task-driver/exec)
+
+Use a separate bundle and signer identity for each binary. When updating the workload binary, update the expected source, bundle, and signer identity together.
 
 ## Container image
 

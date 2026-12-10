@@ -71,7 +71,7 @@ func (r *ApplicationReconciler) syncWaves(ctx context.Context, app spec.Applicat
 			file: m.File,
 			key:  resourceKey(store.ResourceKindJob, *m.Job.Namespace, *m.Job.ID),
 			apply: func(apply bool) (DiffEntry, error) {
-				return r.reconcileJob(ctx, app, report.Revision, m, apply, report.dryRun, report.previous)
+				return r.reconcileJob(ctx, app, report.Revision, m, apply, report.dryRun, report.previous, r.Admission.VerifyImages)
 			},
 		})
 	}
