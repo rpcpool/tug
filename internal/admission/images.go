@@ -105,6 +105,10 @@ type imageVerification struct {
 
 // VerifyImages requires an authorized image and signature for each container task in selected groups.
 func (c Config) VerifyImages(ctx context.Context, target Context, job *api.Job) error {
+	return c.verifyImages(ctx, target, job, runCosign)
+}
+
+func (c Config) verifyImages(ctx context.Context, target Context, job *api.Job, run cosignRunner) error {
 	if !c.ChecksImages() || job == nil {
 		return nil
 	}
@@ -142,7 +146,7 @@ func (c Config) VerifyImages(ctx context.Context, target Context, job *api.Job) 
 				if _, ok := verified[check]; ok {
 					continue
 				}
-				if err := check.verify(ctx, c.cosignPath); err != nil {
+				if err := check.verify(ctx, c.cosignPath, run); err != nil {
 					return err
 				}
 				verified[check] = struct{}{}
@@ -155,14 +159,15 @@ func (c Config) VerifyImages(ctx context.Context, target Context, job *api.Job) 
 	return nil
 }
 
-func (v imageVerification) verify(ctx context.Context, path string) error {
-	cmd := exec.CommandContext(ctx, path, "verify",
-		"--certificate-identity="+v.identity,
-		"--certificate-oidc-issuer="+v.issuer,
+type cosignRunner func(ctx context.Context, path string, args, env []string) error
+
+func (v imageVerification) verify(ctx context.Context, path string, run cosignRunner) error {
+	args := []string{"verify",
+		"--certificate-identity=" + v.identity,
+		"--certificate-oidc-issuer=" + v.issuer,
 		"--", v.image,
-	)
-	cmd.Env = cosignEnvironment()
-	if err := cmd.Run(); err != nil {
+	}
+	if err := run(ctx, path, args, cosignEnvironment()); err != nil {
 		switch ctx.Err() {
 		case context.DeadlineExceeded:
 			return errors.New("Cosign image verification timed out")
@@ -173,6 +178,12 @@ func (v imageVerification) verify(ctx context.Context, path string) error {
 		}
 	}
 	return nil
+}
+
+func runCosign(ctx context.Context, path string, args, env []string) error {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = env
+	return cmd.Run()
 }
 
 func cosignEnvironment() []string {

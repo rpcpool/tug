@@ -2,8 +2,10 @@ package admission
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,19 +63,11 @@ func TestImageRuleValidation(t *testing.T) {
 }
 
 func TestVerifyImages(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "cosign")
-	err := os.WriteFile(binary, []byte("#!/bin/sh\n[ -z \"$NOMAD_TOKEN\" ] || exit 1\nprintf '%s\\n' \"$@\" >> \"${0%/*}/args\"\n"), 0700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
+	binary := filepath.Join(t.TempDir(), "cosign")
 	t.Setenv("NOMAD_TOKEN", "backend-token")
+	t.Setenv("DOCKER_CONFIG", "registry-config")
 	rule := signedImageRule()
-	config := Config{images: []ImageRule{rule, rule}}
-	if err := config.ConfigureCosign(); err != nil {
-		t.Fatal(err)
-	}
+	config := Config{images: []ImageRule{rule, rule}, cosignPath: binary}
 	image := rule.ImagePrefix + "sub-team/app@sha256:" + strings.Repeat("a", 64)
 	jobID := "service"
 	job := &api.Job{ID: &jobID, TaskGroups: []*api.TaskGroup{
@@ -86,25 +80,42 @@ func TestVerifyImages(t *testing.T) {
 			{Driver: "docker", Config: map[string]any{"image": rule.ImagePrefix + "app:latest"}},
 		}},
 	}}
-	if err := config.VerifyImages(t.Context(), Context{Project: "other", Namespace: "apps"}, job); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.VerifyImages(t.Context(), Context{Project: "demo", Namespace: "other"}, job); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.VerifyImages(t.Context(), Context{Project: "demo", Namespace: "apps"}, job); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(dir, "args"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.Join([]string{
+	want := []string{
 		"verify", "--certificate-identity=" + rule.CertificateIdentity,
-		"--certificate-oidc-issuer=" + rule.CertificateOIDCIssuer, "--", image, "",
-	}, "\n")
-	if string(got) != want {
-		t.Fatalf("unexpected Cosign args %q, want %q", got, want)
+		"--certificate-oidc-issuer=" + rule.CertificateOIDCIssuer, "--", image,
+	}
+	calls := 0
+	run := func(ctx context.Context, path string, args, env []string) error {
+		calls++
+		if path != binary || !slices.Equal(args, want) {
+			t.Errorf("Cosign command = %q %q, want %q %q", path, args, binary, want)
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > imageVerificationTimeout || ctx.Err() != nil {
+			t.Error("Cosign received no active verification deadline")
+		}
+		if slices.ContainsFunc(env, func(value string) bool { return strings.HasPrefix(value, "NOMAD_TOKEN=") }) {
+			t.Error("Cosign inherited NOMAD_TOKEN")
+		}
+		if !slices.Contains(env, "DOCKER_CONFIG=registry-config") {
+			t.Error("Cosign did not receive the configured registry config")
+		}
+		return nil
+	}
+	if err := config.verifyImages(t.Context(), Context{Project: "other", Namespace: "apps"}, job, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.verifyImages(t.Context(), Context{Project: "demo", Namespace: "other"}, job, run); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("Cosign invoked %d times for unmatched jobs", calls)
+	}
+	if err := config.verifyImages(t.Context(), Context{Project: "demo", Namespace: "apps"}, job, run); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("Cosign invoked %d times for one distinct verification", calls)
 	}
 }
 
@@ -131,14 +142,12 @@ func TestVerifyImagesRejectsUnapprovedRepositoriesInSelectedGroup(t *testing.T) 
 }
 
 func TestVerifyImagesRejectsUnpinnedAndFailedSignatures(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "cosign")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho registry-credential >&2\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	rule := signedImageRule()
-	config := Config{images: []ImageRule{rule}, cosignPath: binary}
+	config := Config{images: []ImageRule{rule}, cosignPath: "cosign"}
 	target := Context{Project: "demo", Namespace: "apps"}
+	run := func(context.Context, string, []string, []string) error {
+		return errors.New("registry-credential")
+	}
 	for _, tc := range []struct {
 		image, message string
 	}{
@@ -151,28 +160,56 @@ func TestVerifyImagesRejectsUnpinnedAndFailedSignatures(t *testing.T) {
 	} {
 		task := &api.Task{Driver: "docker", Config: map[string]any{"image": rule.ImagePrefix + tc.image}}
 		job := &api.Job{ID: new("service"), TaskGroups: []*api.TaskGroup{{Name: new("main"), Tasks: []*api.Task{task}}}}
-		err := config.VerifyImages(t.Context(), target, job)
+		err := config.verifyImages(t.Context(), target, job, run)
 		if err == nil || !strings.Contains(err.Error(), tc.message) || strings.Contains(err.Error(), "registry-credential") {
 			t.Errorf("image %q returned %v, expected %q", tc.image, err, tc.message)
 		}
 	}
 }
 
-func TestVerifyImagesHonorsDeadline(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "cosign")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+func TestVerifyImagesHonorsContext(t *testing.T) {
 	rule := signedImageRule()
-	config := Config{images: []ImageRule{rule}, cosignPath: binary}
+	config := Config{images: []ImageRule{rule}, cosignPath: "cosign"}
 	image := rule.ImagePrefix + "app@sha256:" + strings.Repeat("a", 64)
 	task := &api.Task{Driver: "podman", Config: map[string]any{"image": image}}
 	job := &api.Job{ID: new("service"), TaskGroups: []*api.TaskGroup{{Name: new("main"), Tasks: []*api.Task{task}}}}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := config.VerifyImages(ctx, Context{Project: "demo", Namespace: "apps"}, job); err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("expected timed out verification, got %v", err)
+	target := Context{Project: "demo", Namespace: "apps"}
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		run := func(ctx context.Context, _ string, _, _ []string) error {
+			return ctx.Err()
+		}
+		if err := config.verifyImages(ctx, target, job, run); err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("expected timed out verification, got %v", err)
+		}
+	})
+	t.Run("cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		run := func(ctx context.Context, _ string, _, _ []string) error {
+			cancel()
+			return ctx.Err()
+		}
+		if err := config.verifyImages(ctx, target, job, run); err == nil || !strings.Contains(err.Error(), "was canceled") {
+			t.Fatalf("expected canceled verification, got %v", err)
+		}
+	})
+}
+
+func TestConfigureCosignFindsExecutable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	binary := filepath.Join(dir, "cosign")
+	if err := os.WriteFile(binary, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{images: []ImageRule{signedImageRule()}}
+	if err := config.ConfigureCosign(); err != nil {
+		t.Fatal(err)
+	}
+	if config.cosignPath != binary {
+		t.Fatalf("configured Cosign path = %q, want %q", config.cosignPath, binary)
 	}
 }
 
