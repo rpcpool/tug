@@ -63,6 +63,17 @@ variable "git_ssh" {
     error_message = "Set a nonempty repo_url, key_secret_path and known_hosts, and a nonnegative integer uid."
   }
 }
+variable "github_app_secret_path" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Vault KV v2 API path for the optional GitHub App credential file."
+
+  validation {
+    condition     = var.github_app_secret_path == "" || can(regex("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/data(/[A-Za-z0-9_.-]+)+$", var.github_app_secret_path))
+    error_message = "Set a literal Vault KV v2 API path such as secret/data/nomad/example/workload-controller/github-app."
+  }
+}
 variable "nomad_address" {
   type        = string
   description = "Nomad API address reachable from Tug."

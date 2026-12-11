@@ -26,7 +26,25 @@ Set `allocation_readiness_port` with `http_expose = false` to make deployment he
 
 For OIDC, set `oidc_issuer_url`, `oidc_base_url`, and `oidc_secret_path`. Register `/auth/callback` at the browser-facing base URL. The task reads `client_secret` from Vault at runtime. It also reads `client_id` unless supplied as `oidc_client_id`. The OIDC path needs Vault access in both Nomad credential modes. Use `oidc_allowed_groups` to restrict sign-in and `projects_hcl` to define project access.
 
+## Private Git sources
+
 For a private Git source over SSH, set `git_ssh.repo_url` to the exact repository URL used by the application. Set `git_ssh.key_secret_path` to the KV v2 API path that contains `private_key` and `git_ssh.known_hosts` to the trusted host keys in OpenSSH `known_hosts` format. Grant the runtime secret-store credential read access to the key and grant the deploy key read-only access on the Git host. Tug uses native SSH and reads the key from its task secret directory. Set `git_ssh.uid` for images that run as a user other than the supplied Tug image's UID `65532`.
+
+### GitHub App authentication
+
+For a private GitHub repository over HTTPS, install a GitHub App with read-only Contents permission on the repositories Tug manages. Set `github_app_secret_path` to the Vault KV v2 API path for the App credentials.
+
+```hcl
+github_app_secret_path = "secret/data/nomad/example/workload-controller/github-app"
+```
+
+Store these fields in Vault.
+
+- `app_id` and `installation_id` as positive integers or their decimal string forms.
+- `private_key` as the GitHub App's PEM string.
+- `repositories` as an array of allowed `owner/repo` strings, such as `["example-org/workload-config"]`.
+
+Allow the Tug task's Vault workload role to read that path. Nomad renders the credential file for the supplied controller image's UID and GID `65532` with mode `0400`. Tug receives the file path through `TUG_GITHUB_APP_CREDENTIALS_FILE` and exchanges the key for short-lived installation tokens. Updating the Vault credential restarts the task. [GitHub App installation access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 
 ## Job policy
 

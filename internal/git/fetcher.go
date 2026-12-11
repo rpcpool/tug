@@ -51,15 +51,17 @@ type Fetcher interface {
 // RepositoryFetcher fetches and checks out Git revisions into a local cache.
 // It also supports direct local directories without a Git repository.
 type RepositoryFetcher struct {
-	cacheDir string
-	sshRepo  string
-	sshAuth  transport.AuthMethod
-	mu       sync.Mutex
-	locks    map[string]chan struct{}
+	cacheDir  string
+	sshRepo   string
+	sshAuth   transport.AuthMethod
+	githubApp GitHubAppTokenProvider
+	mu        sync.Mutex
+	locks     map[string]chan struct{}
 }
 
 func init() {
 	client.InstallProtocol("file", server.NewClient(localRepositoryLoader{}))
+	client.InstallProtocol(githubAppProtocol, newGitHubAppTransport(nil))
 	gitssh.DefaultSSHConfig = nil
 }
 
@@ -78,6 +80,11 @@ func (localRepositoryLoader) Load(endpoint *transport.Endpoint) (storer.Storer, 
 
 // NewRepositoryFetcher stores repository worktrees under cacheDir.
 func NewRepositoryFetcher(cacheDir string, ssh SSHConfig) (*RepositoryFetcher, error) {
+	return NewRepositoryFetcherWithGitHubApp(cacheDir, ssh, nil)
+}
+
+// NewRepositoryFetcherWithGitHubApp supports approved GitHub HTTPS repositories.
+func NewRepositoryFetcherWithGitHubApp(cacheDir string, ssh SSHConfig, githubApp GitHubAppTokenProvider) (*RepositoryFetcher, error) {
 	auth, err := ssh.auth()
 	if err != nil {
 		return nil, err
@@ -89,10 +96,11 @@ func NewRepositoryFetcher(cacheDir string, ssh SSHConfig) (*RepositoryFetcher, e
 		return nil, fmt.Errorf("create git cache dir %s: %w", cacheDir, err)
 	}
 	return &RepositoryFetcher{
-		cacheDir: cacheDir,
-		sshRepo:  ssh.RepositoryURL,
-		sshAuth:  auth,
-		locks:    make(map[string]chan struct{}),
+		cacheDir:  cacheDir,
+		sshRepo:   ssh.RepositoryURL,
+		sshAuth:   auth,
+		githubApp: githubApp,
+		locks:     make(map[string]chan struct{}),
 	}, nil
 }
 
@@ -154,7 +162,13 @@ func (f *RepositoryFetcher) Fetch(ctx context.Context, src spec.Source) (*Checko
 		auth = f.sshAuth
 	}
 
-	cacheHash := sha256.Sum256([]byte(repoURL))
+	remoteURL := repoURL
+	name, githubURL := githubRepository(repoURL)
+	githubApp := githubURL && f.githubApp != nil && f.githubApp.Allows(name)
+	if githubApp {
+		remoteURL = githubAppProtocol + "://github.com/" + name + ".git"
+	}
+	cacheHash := sha256.Sum256([]byte(remoteURL))
 	repoKey := hex.EncodeToString(cacheHash[:12])
 	lock := f.repoLock(repoKey)
 	select {
@@ -173,10 +187,23 @@ func (f *RepositoryFetcher) Fetch(ctx context.Context, src spec.Source) (*Checko
 	worktree := filepath.Join(f.cacheDir, repoKey)
 	gitDir := filepath.Join(worktree, ".git")
 
+	if githubApp {
+		if info, err := os.Lstat(f.cacheDir); err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
+			return nil, errors.New("private Git requires a cache directory writable only by its owner")
+		}
+		if info, err := os.Lstat(worktree); !os.IsNotExist(err) && (err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0) {
+			return nil, errors.New("private Git checkout requires an owner-only cache directory")
+		}
+	}
 	var repo *gogit.Repository
 	if _, statErr := os.Lstat(gitDir); os.IsNotExist(statErr) {
 		if err := os.RemoveAll(worktree); err != nil {
 			return nil, fmt.Errorf("clear incomplete Git checkout: %w", err)
+		}
+		if githubApp {
+			if err := os.Mkdir(worktree, 0o700); err != nil {
+				return nil, fmt.Errorf("create private Git checkout: %w", err)
+			}
 		}
 		repo, err = gogit.PlainInit(worktree, false)
 	} else {
@@ -185,7 +212,17 @@ func (f *RepositoryFetcher) Fetch(ctx context.Context, src spec.Source) (*Checko
 	if err != nil {
 		return nil, fmt.Errorf("open Git checkout: %w", err)
 	}
-	remote := gogit.NewRemote(repo.Storer, &config.RemoteConfig{Name: "origin", URLs: []string{repoURL}})
+	if githubApp {
+		token, err := f.githubApp.Token(ctx, name)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || token == "" {
+			return nil, errors.New("could not obtain a GitHub App installation token for the repository")
+		}
+		auth = &githubAppAuth{path: "/" + name + ".git", token: token}
+	}
+	remote := gogit.NewRemote(repo.Storer, &config.RemoteConfig{Name: "origin", URLs: []string{remoteURL}})
 	options := &gogit.FetchOptions{
 		Auth: auth, Tags: gogit.NoTags, Prune: true,
 		RefSpecs: []config.RefSpec{
@@ -201,6 +238,12 @@ func (f *RepositoryFetcher) Fetch(ctx context.Context, src spec.Source) (*Checko
 		err = remote.FetchContext(ctx, options)
 	}
 	if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
+		if githubApp {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("could not fetch the GitHub App repository")
+		}
 		return nil, fmt.Errorf("fetch Git repository: %w", err)
 	}
 	if err := updateTags(repo); err != nil {
